@@ -346,24 +346,29 @@ class SSHConnection(QWidget):
         
         self.log(f"Connexion SSH sur {host}:{port} avec l'identifiant '{username}'...")
         
-        self.connect_button.setEnabled(False)
+        self.set_connecting(True)
         self.status_label.setText(f"Statut : connexion à {host}…")
         self.connect_thread = SSHConnectThread(host, port, username, password)
         self.connect_thread.connected.connect(self.on_ssh_connected)
         self.connect_thread.failed.connect(self.on_ssh_failed)
         self.connect_thread.start()
 
+    def set_connecting(self, connecting):
+        """Pendant une connexion, une injection sur l'ancienne session serait coupée au milieu"""
+        for button in (self.connect_button, self.disconnect_button, self.inject_config_button):
+            button.setEnabled(not connecting)
+
     def on_ssh_connected(self, client):
         if self.client:
             self.client.close()
         self.client = client
-        self.connect_button.setEnabled(True)
+        self.set_connecting(False)
         self.status_label.setText(f"Statut : connecté à {self.connect_thread.args['hostname']}")
         self.log("Connexion SSH réussie", "success")
 
     def on_ssh_failed(self, error):
-        self.connect_button.setEnabled(True)
-        self.status_label.setText("Statut : déconnecté")
+        self.set_connecting(False)
+        self.status_label.setText("Statut : session précédente conservée" if self.client else "Statut : déconnecté")
         self.log(f"Erreur de connexion SSH : {error}", "error")
         QMessageBox.critical(self, "Erreur de connexion",
                              f"Impossible de se connecter à {self.connect_thread.args['hostname']}.\n\n{error}")
@@ -411,7 +416,7 @@ class SSHConnection(QWidget):
                     "Êtes-vous sûr de vouloir injecter cette configuration?",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No
                 )
-                if reply == QMessageBox.No:
+                if reply != QMessageBox.Yes:  # Échap compris
                     return
             
             # Vérifier si "configure terminal" est présent, sinon l'ajouter au début

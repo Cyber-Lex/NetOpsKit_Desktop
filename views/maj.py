@@ -179,7 +179,7 @@ class IOSUpdateWorker(QThread):
             self.signals.finished.emit()
             
         except Exception as e:
-            self.signals.error.emit(f"Erreur: {str(e)}")
+            self.signals.error.emit(f"Mise à jour non terminée : {e}. Vérifiez « boot system » sur l'équipement avant de le redémarrer.")
         finally:
             if self.ssh_client:
                 self.ssh_client.close()
@@ -388,14 +388,16 @@ class IOSUpdateWorker(QThread):
                 if time.time() - start_time > 1800:
                     self.signals.error.emit("Timeout: Le transfert TFTP a pris trop de temps (30 minutes)")
                     return False
-            return transfer_complete
+            return transfer_complete and not self.stopped
         except Exception as e:
             if not self.stopped:
                 self.signals.error.emit(f"Erreur durant le transfert TFTP: {str(e)}")
             return False
     
     def send_command_and_log(self, command, delay=0.5, expect_response=True):
-        """Envoie une commande, attend et retourne la réponse"""
+        """Envoie une commande et retourne la réponse ; lève une exception si la connexion est perdue"""
+        if self.stopped:
+            raise ConnectionError("arrêt demandé")
         try:
             if command:
                 self.shell.send(command + "\n")
@@ -411,8 +413,8 @@ class IOSUpdateWorker(QThread):
                 return output
             return ""
         except Exception as e:
-            self.signals.error.emit(f"Erreur lors de l'envoi de la commande '{command}': {str(e)}")
-            return ""
+            # Continuer annoncerait une mise à jour réussie qui n'a pas eu lieu
+            raise ConnectionError(f"commande '{command}' non envoyée : {e}") from e
     
     def read_output(self):
         """Lit la sortie disponible sur la connexion SSH"""

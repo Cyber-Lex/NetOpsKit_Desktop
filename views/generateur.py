@@ -414,8 +414,13 @@ class BackupWorker(QRunnable):
             if channel.recv_ready():
                 output += channel.recv(65535).decode("utf-8", errors="ignore")
                 deadline = time.time() + timeout  # Tant que des données arrivent, on continue
-            # « end » seul sur sa ligne puis le prompt terminent une running-config Cisco
-            elif re.search(r"^end\s+\S+[>#]\s*$", output, re.MULTILINE):
+            # « end » (« : end » sur ASA) puis le prompt terminent une running-config
+            elif re.search(r"^(?:: )?end\s+\S+[>#]\s*$", output, re.MULTILINE):
+                return output
+            # NX-OS n'écrit pas « end » : prompt revenu, puis plus rien pendant 5 s
+            elif time.time() > deadline - timeout + 5 and re.search(r"\n\S+[>#]\s*$", output):
+                if re.search(r"show running-config\s+%", output):
+                    raise RuntimeError("commande refusée par l'équipement, sauvegarde annulée")
                 return output
             else:
                 time.sleep(0.1)
@@ -435,7 +440,7 @@ class BackupWorker(QRunnable):
                 channel.recv(9999)
             
             output = self.send_command_and_log(channel, "show running-config | include hostname\n", delay=2)
-            hostname = self.remote_ip  # Un nom commun écraserait les sauvegardes entre équipements
+            hostname = "equipement"
             for line in output.splitlines():
                 if "hostname" in line.lower():
                     parts = line.split()
@@ -446,7 +451,8 @@ class BackupWorker(QRunnable):
             self.signals.update_log.emit(f"[{self.remote_ip}] Hostname détecté: {hostname}")
             
             date_str = datetime.now().strftime("%d_%m_%Y")
-            backup_filename = f"{hostname}_{date_str}.txt"
+            # L'IP distingue deux équipements de même nom ; le nom vient de l'équipement, il ne doit pas former un chemin
+            backup_filename = re.sub(r"[^\w.-]", "-", f"{hostname}_{self.remote_ip}_{date_str}") + ".txt"
             date_folder = datetime.now().strftime('%d-%m-%Y')
             backup_path = os.path.join(self.local_folder, date_folder)
             os.makedirs(backup_path, exist_ok=True)
@@ -507,6 +513,7 @@ class GenerateurConfigWidget(QWidget):
         self.threadpool.setMaxThreadCount(5)  # Limiter pour éviter la surcharge
         self.reset_results = []
         self.backup_results = []
+        self.backup_total = 0
         
         # Création de l'inventaire minimal et du gestionnaire de planification
         self.device_inventory = DeviceInventory()
@@ -729,15 +736,25 @@ class GenerateurConfigWidget(QWidget):
         if not ips:
             QMessageBox.warning(self, "Erreur", "Veuillez saisir au moins une adresse IP valide.")
             return
+        if self.backups_running():
+            return
         self.tabs.setCurrentIndex(self.tabs.count() - 1)
         self.log_text.clear()
         self.start_backups(ips, username, password, local_folder)
+
+    def backups_running(self):
+        """Une seule série à la fois : deux séries mélangeraient leurs bilans"""
+        running = len(self.backup_results) < self.backup_total
+        if running:
+            QMessageBox.warning(self, "Sauvegarde en cours", "Attendez la fin de la sauvegarde en cours.")
+        return running
 
     def start_backups(self, ips, username, password, local_folder):
         self.log_text.append("=== DÉBUT DE LA SAUVEGARDE ===")
         self.backup_progress_bar.setMaximum(len(ips))
         self.backup_progress_bar.setValue(0)
         self.backup_results = []
+        self.backup_total = len(ips)
         for ip in ips:
             worker = BackupWorker(ip, username, password, local_folder)
             worker.signals.finished.connect(self.on_backup_finished)
@@ -748,7 +765,7 @@ class GenerateurConfigWidget(QWidget):
         self.backup_results.append(message)
         current_count = len(self.backup_results)
         self.backup_progress_bar.setValue(current_count)
-        if current_count == self.backup_progress_bar.maximum():
+        if current_count == self.backup_total:
             summary = "\n".join(self.backup_results)
             self.log_text.append("=== FIN DE LA SAUVEGARDE ===")
             QMessageBox.information(self, "Sauvegardes terminées", summary)
@@ -1060,7 +1077,7 @@ aaa authentication attempts login 3
             return
             
         confirmation = ModernMessageBox.question(self, "Confirmation", f"Exécuter la tâche {task_id} maintenant ?")
-        if confirmation == QMessageBox.Yes:
+        if confirmation == QMessageBox.Yes and not self.backups_running():
             # Toujours utiliser BackupWorker, car toutes les tâches sont de type sauvegarde
             self.start_backups(task.device_ips, task.username, task.password, task.local_folder)
             self.schedule_manager.update_task_last_run(task_id)

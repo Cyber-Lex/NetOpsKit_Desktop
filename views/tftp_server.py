@@ -79,6 +79,7 @@ class TFTPServer:
         self.timeout = timeout
         self.clients: Dict[str, Dict[str, Any]] = {}
         self.transfers: Dict[str, Dict[str, Any]] = {}
+        self.uploads: Dict[str, Tuple[str, int]] = {}  # fichier en cours d'écriture -> client
         self.lock = threading.Lock()
         self.running = False
         self.sock: Optional[socket.socket] = None
@@ -132,6 +133,8 @@ class TFTPServer:
                 direction = 'download' if opcode == OPCODE_RRQ else 'upload'
                 self.signals.log_message.emit("INFO", f"{client_id} : demande de {'lecture' if opcode == OPCODE_RRQ else 'écriture'} de {filename}")
                 filepath = self.resolve_path(filename)
+                if opcode == OPCODE_WRQ and self.uploads.get(filepath) == client_addr:
+                    return  # Demande répétée : le transfert en cours renverra son accusé
                 self.record_transfer(client_id, filename, direction, int(options.get('tsize', 0)))
                 recorded = True
                 if opcode == OPCODE_RRQ:
@@ -244,11 +247,14 @@ class TFTPServer:
             raise TFTPError(ERROR_FILE_EXISTS, "File already exists")
         client_id = f"{client_addr[0]}:{client_addr[1]}"
         partial = filepath + ".part"
+        with self.lock:
+            if filepath in self.uploads:
+                raise TFTPError(ERROR_FILE_EXISTS, "Upload already in progress")
+            self.uploads[filepath] = client_addr
         try:
-            f = open(partial, 'xb')
-        except FileExistsError:
-            raise TFTPError(ERROR_FILE_EXISTS, "Upload already in progress")
+            f = open(partial, 'wb')  # Un reste d'un transfert coupé par la fermeture est repris à zéro
         except OSError as e:
+            del self.uploads[filepath]
             raise TFTPError(ERROR_ACCESS_VIOLATION, f"Cannot create file ({e.strerror})")
         blksize = int(options.get('blksize', DEFAULT_BLKSIZE))
         reply = self._oack(options) if options else struct.pack('!HH', OPCODE_ACK, 0)
@@ -268,6 +274,7 @@ class TFTPServer:
         finally:
             if os.path.exists(partial):
                 os.remove(partial)
+            del self.uploads[filepath]
         # shortcut: dernier ACK envoyé une seule fois, le renvoyer si des clients signalent une fausse erreur
         sock.sendto(reply, client_addr)
 

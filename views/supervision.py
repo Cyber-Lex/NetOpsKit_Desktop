@@ -588,6 +588,7 @@ class SupervisionWidget(QWidget):
 
     def setup_auto_save(self):
         """Configuration de la sauvegarde automatique"""
+        self.auto_save_path = None  # Reste vide si le dossier de données est inaccessible
         try:
             # Obtenir le chemin du dossier de données de l'application
             if getattr(sys, 'frozen', False):
@@ -1288,7 +1289,8 @@ class SupervisionWidget(QWidget):
 
     def auto_save(self):
         """Sauvegarde automatique"""
-        self.save_map(self.auto_save_path)
+        if self.auto_save_path:
+            self.save_map(self.auto_save_path)
     
     def save_map(self, file_path):
         """Sauvegarde la carte"""

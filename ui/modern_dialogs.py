@@ -82,6 +82,7 @@ class ModernMessageBox(QDialog):
             # Bouton Non
             no_button = QPushButton("Non")
             no_button.clicked.connect(self.reject_clicked)
+            self.no_button = no_button
             
             button_layout.addWidget(yes_button)
             button_layout.addWidget(no_button)
@@ -166,18 +167,22 @@ class ModernMessageBox(QDialog):
         return dialog.result_value
     
     @classmethod
-    def question(cls, parent, title, text, *_):
+    def question(cls, parent, title, text, _buttons=None, default=None):
         """Affiche une boîte de question et retourne le résultat
         
         Args:
             parent: Widget parent
             title: Titre de la boîte de dialogue
             text: Texte de la question
-            _: boutons passés par les appelants de QMessageBox.question, toujours Oui/Non ici
+            _buttons: accepté comme par QMessageBox.question, toujours Oui/Non ici
+            default: QMessageBox.No pour que Entrée réponde Non
             
         Returns:
             QMessageBox.Yes ou QMessageBox.No
         """
         dialog = cls(parent, title, text, cls.QUESTION)
+        if default == QMessageBox.No:
+            dialog.no_button.setDefault(True)
+            dialog.no_button.setFocus()
         dialog.exec_()
         return dialog.result_value

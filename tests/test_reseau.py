@@ -13,11 +13,14 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QMessageBox
 
+from ui.modern_dialogs import ModernMessageBox
 from views import generateur, maj, ssh_connection, sys_log
 from views.config_generator_cme import CMEConfigWidget, cisco_mac
-from views.supervision import MapUnpickler
+from views.supervision import MapUnpickler, SupervisionWidget
 from views.switch import SwitchConfigWidget
 from views.tftp_server import TFTPServer
 
@@ -129,13 +132,24 @@ class TFTPTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(os.listdir(self.root), [])
 
+    def test_demande_repetee_et_reste_d_un_transfert_coupe(self):
+        self.write("conf.txt.part", b"reste d'une session precedente" * 50)
+        packet, peer = self.request(2, "conf.txt")
+        self.assertEqual(self.request(2, "conf.txt"), (packet, peer))  # Seul le premier transfert répond
+        self.client.sendto(b"\0\3\0\1fin", peer)
+        while packet != b"\0\4\0\1":
+            packet, _ = self.client.recvfrom(100)
+            self.assertNotEqual(packet[:2], b"\0\5")
+        with open(os.path.join(self.root, "conf.txt"), "rb") as f:
+            self.assertEqual(f.read(), b"fin")
+
     def test_port_occupe_signale(self):
         with self.assertRaises(OSError):
             TFTPServer("127.0.0.1", self.address[1], self.root).start()
 
 
 class MiseAJourTest(unittest.TestCase):
-    def update(self, copy_reply):
+    def update(self, copy_reply, stop_on=None):
         shell = FakeShell({
             "show version": "Cisco IOS Software, Version 15.2(4)M3, RELEASE",
             "dir": "100000000 bytes free",
@@ -145,6 +159,8 @@ class MiseAJourTest(unittest.TestCase):
         client = mock.Mock()
         client.invoke_shell.return_value = shell
         worker = maj.IOSUpdateWorker("10.0.0.1", "u", "p", "p", "ios.bin", "10.0.0.2")
+        if stop_on:
+            worker.signals.update_log.connect(lambda text: stop_on in text and setattr(worker, "stopped", True))
         errors, done = [], []
         worker.signals.error.connect(errors.append)
         worker.signals.finished.connect(lambda: done.append(True))
@@ -165,14 +181,21 @@ class MiseAJourTest(unittest.TestCase):
             self.assertNotIn(command, sent)
 
 
+    def test_arret_en_fin_de_copie_n_annonce_pas_de_succes(self):
+        for moment in ("Transfert TFTP terminé", "Commande: no boot system"):
+            sent, errors, done = self.update("5000 bytes copied in 1.2 secs", moment)
+            self.assertEqual((len(errors), done), (1, []), moment)
+            self.assertNotIn("reload", sent)
+
+
 class SauvegardeTest(unittest.TestCase):
-    def backup(self, config, folder):
-        shell = FakeShell({"show running-config | include": "hostname R1", "show running-config": config})
+    def backup(self, config, folder, ip="10.0.0.1", hostname="R1", prompt="R1#"):
+        shell = FakeShell({"show running-config | include": f"hostname {hostname}", "show running-config": config}, prompt)
         recv = shell.recv
         shell.recv = lambda size: recv(min(size, 1000))  # Le réseau livre par petits morceaux
         client = mock.Mock()
         client.invoke_shell.return_value = shell
-        worker = generateur.BackupWorker("10.0.0.1", "u", "p", folder)
+        worker = generateur.BackupWorker(ip, "u", "p", folder)
         messages = []
         worker.signals.finished.connect(messages.append)
         with mock.patch.object(generateur.paramiko, "SSHClient", return_value=client), \
@@ -194,9 +217,33 @@ class SauvegardeTest(unittest.TestCase):
 
     def test_config_incomplete_refusee(self):
         with tempfile.TemporaryDirectory() as folder:
-            messages, files = self.backup("interface Vlan1", folder)
-            self.assertTrue(messages[0].startswith("Erreur"), messages)
-            self.assertEqual(files, [])
+            for config, prompt in (("interface Vlan1", ""), ("% Permission denied", "R1#")):
+                messages, files = self.backup(config, folder, prompt=prompt)
+                self.assertTrue(messages[0].startswith("Erreur"), messages)
+                self.assertEqual(files, [])
+
+    def test_nexus_et_asa(self):
+        for config in ("interface mgmt0", "names\r\n: end"):
+            with tempfile.TemporaryDirectory() as folder:
+                messages, files = self.backup(config, folder, prompt="nexus#")
+                self.assertTrue(messages[0].startswith("Backup réussi"), messages)
+
+    def test_meme_nom_ou_nom_piege(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for ip in ("10.0.0.1", "10.0.0.2"):
+                files = self.backup("end", folder, ip, "../../x")[1]
+            self.assertEqual(len(files), 2)
+
+    def test_une_seule_serie_a_la_fois(self):
+        widget = generateur.GenerateurConfigWidget()
+        with mock.patch.object(widget.threadpool, "start"), mock.patch.object(QMessageBox, "warning"), \
+                mock.patch.object(QMessageBox, "information") as summary:
+            self.assertFalse(widget.backups_running())
+            widget.start_backups(["10.0.0.1"], "u", "p", "d")
+            self.assertTrue(widget.backups_running())
+            widget.on_backup_finished("ok")
+            self.assertFalse(widget.backups_running())
+            self.assertTrue(summary.called)
 
 
 class InjectionTest(unittest.TestCase):
@@ -216,6 +263,22 @@ class InjectionTest(unittest.TestCase):
         self.assertEqual(sent, ["terminal length 0", "hostnam X", "description a#b"])
         self.assertFalse(results[0][0])
         self.assertIn("1 commande(s) refusée(s)", results[0][1])
+
+    def test_connexion_en_cours_bloque_l_injection(self):
+        widget = ssh_connection.SSHConnection()
+        widget.host_line.setText("10.0.0.1")
+        with mock.patch.object(ssh_connection.SSHConnectThread, "start"):
+            widget.ssh_connect()
+        self.assertFalse(widget.inject_config_button.isEnabled() or widget.disconnect_button.isEnabled())
+        widget.on_ssh_connected(mock.Mock())
+        self.assertTrue(widget.inject_config_button.isEnabled() and widget.disconnect_button.isEnabled())
+
+    def test_entree_repond_non_si_demande(self):
+        def press_enter():
+            QTest.keyClick(app.activeModalWidget(), Qt.Key_Return)
+        for default, answer in ((QMessageBox.No, QMessageBox.No), (None, QMessageBox.Yes)):
+            QTimer.singleShot(200, press_enter)
+            self.assertEqual(ModernMessageBox.question(None, "t", "?", None, default), answer)
 
     def test_equipement_muet_au_depart(self):
         with mock.patch.object(FakeShell, "recv_ready", return_value=False), \
@@ -278,6 +341,11 @@ class ConfigurationTest(unittest.TestCase):
         self.assertNotIn("trust", access)
         self.assertIn("ip dhcp snooping trust", trunk)
         self.assertIn("ip arp inspection trust", trunk)
+
+    def test_dossier_de_donnees_inaccessible(self):
+        with mock.patch("views.supervision.os.makedirs", side_effect=PermissionError):
+            widget = SupervisionWidget()
+        widget.auto_save()
 
     def test_carte_piegee_refusee(self):
         class Piege:
