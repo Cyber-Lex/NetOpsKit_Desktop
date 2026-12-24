@@ -369,7 +369,7 @@ class CMEConfigWidget(QMainWindow):
         layout.addRow(QLabel("Max DN:"), self.max_dn_edit)
         
         self.max_pool_edit = QLineEdit()
-        self.max_pool_edit.setPlaceholderText("10")
+        self.max_pool_edit.setPlaceholderText("5")
         layout.addRow(QLabel("Max Pool:"), self.max_pool_edit)
         
         self.numbering_start_edit = QLineEdit()

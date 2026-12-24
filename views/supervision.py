@@ -1260,6 +1260,15 @@ class SupervisionWidget(QWidget):
         try:
             subnet = self.ip_edit.text().strip() or "192.168.1.0/24"
             
+            # Préfixe court accepté : « 192.168.1 » équivaut à 192.168.1.0/24
+            if "/" not in subnet and subnet.rstrip(".").count(".") == 2:
+                subnet = subnet.rstrip(".") + ".0/24"
+            try:
+                ipaddress.IPv4Network(subnet, strict=False)
+            except ValueError:
+                QMessageBox.warning(self, "Erreur", f"Réseau invalide : {subnet}\nExemples : 192.168.1.0/24 ou 192.168.1")
+                return
+            
             # Utiliser le worker du fichier externe si disponible
             try:
                 from worker.supervision_worker import ScanNetworkWorker
@@ -1541,6 +1550,10 @@ class SupervisionWidget(QWidget):
             # Connecter la recherche
             search_input.textChanged.connect(self.filter_table)
             
+            # Sinon Entrée dans la recherche déclenche le bouton « × »
+            for button in self.container.findChildren(QPushButton):
+                button.setAutoDefault(False)
+            
         def populate_table(self):
             self.table.setRowCount(len(self.discovered_devices))
             for row, (ip, hostname) in enumerate(self.discovered_devices.items()):
@@ -1581,7 +1594,7 @@ class SupervisionWidget(QWidget):
         def filter_table(self, text):
             text = text.lower()
             for row in range(self.table.rowCount()):
-                ip = self.table.cellWidget(row, 0).findChild(QLabel, "", Qt.FindChildrenRecursively).text().lower()
+                ip = self.table.cellWidget(row, 0).layout().itemAt(1).widget().text().lower()
                 hostname = self.table.item(row, 1).text().lower()
                 should_show = text in ip or text in hostname
                 self.table.setRowHidden(row, not should_show)
@@ -1596,7 +1609,8 @@ class SupervisionWidget(QWidget):
             device_type = self.table.cellWidget(row, 2).currentText()
             
             # Ajouter l'équipement
-            self.parent.add_selected_device(ip, hostname, device_type)
+            if not self.parent.add_selected_device(ip, hostname, device_type):
+                return
             
             # Désactiver le bouton après l'ajout et changer son texte
             add_btn = self.table.cellWidget(row, 3)
@@ -1838,8 +1852,10 @@ class SupervisionWidget(QWidget):
                 if equipment.ip == ip:
                     logger.debug(f"IP {ip} déjà présente, ignorée")
                     QMessageBox.warning(self, "Attention", f"L'IP {ip} est déjà présente sur la carte")
-                    return
+                    return False
                     
+            if hostname == "Inconnu":
+                hostname = f"Device_{ip}"
             icon_path = self.get_icon_path(device_type)
             equipment = EquipmentItem(hostname, ip, icon_path)
             equipment.connectionClicked.connect(self.on_equipment_connection_clicked)
@@ -1857,12 +1873,17 @@ class SupervisionWidget(QWidget):
             self.scene.addItem(equipment)
             self.equipment_items[equipment.id] = equipment
             
+            self.update_status_text()
             # Lancer un ping immédiat
             self.ping_equipment(equipment)
+            self.auto_save()
             logger.info(f"Équipement ajouté: {hostname} ({ip})")
+            return True
             
         except Exception as e:
             logger.error(f"Erreur ajout équipement: {e}")
+            QMessageBox.critical(self, "Erreur", f"Impossible d'ajouter l'équipement: {str(e)}")
+            return False
 
     def on_device_discovered(self, ip, info):
         """Callback when a device is discovered"""
@@ -1906,8 +1927,6 @@ class SupervisionWidget(QWidget):
         """Callback when the results window is closed"""
         try:
             dialog.deleteLater()  # Nettoyer proprement le dialogue
-            if hasattr(self, 'discovered_devices'):
-                delattr(self, 'discovered_devices')  # Nettoyer les données de scan
             logger.debug("Fenêtre de résultats fermée et nettoyée")
         except Exception as e:
             logger.error(f"Erreur fermeture fenêtre résultats: {e}")
@@ -1917,6 +1936,10 @@ class SupervisionWidget(QWidget):
         try:
             if self.network_scan_worker and hasattr(self.network_scan_worker, 'stop'):
                 self.network_scan_worker.stop()
+                # Le worker émet encore après stop() : ne plus rien recevoir de lui
+                signals = self.network_scan_worker.signals
+                for signal in (signals.device_found, signals.progress, signals.finished):
+                    signal.disconnect()
             
             self.network_scan_worker = None
             self.progress_bar.setValue(0)

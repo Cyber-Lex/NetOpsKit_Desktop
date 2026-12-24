@@ -184,12 +184,9 @@ class ScanNetworkWorker(QRunnable):
                         else:
                             future = executor.submit(self.scan_ip, ip_str, timeout)
                             futures_dict[future] = ip_str
-                    
-                    # Mise à jour de progression après chaque lot
-                    self.signals.progress.emit(batch_end, len(total_ips))
                 
                 # Traiter les résultats
-                for future in as_completed(futures_dict):
+                for completed, future in enumerate(as_completed(futures_dict), 1):
                     if not self.is_running:
                         break
                     
@@ -203,6 +200,7 @@ class ScanNetworkWorker(QRunnable):
                             self.signals.device_found.emit(ip, info)
                     except Exception as e:
                         logger.warning(f"Erreur scan {ip}: {e}")
+                    self.signals.progress.emit(completed, len(total_ips))
                 
             self.signals.finished.emit()
         except Exception as e:
