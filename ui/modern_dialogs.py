@@ -1,6 +1,5 @@
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, 
-                           QPushButton, QMessageBox, QFrame, QGraphicsDropShadowEffect)
-from PyQt5.QtGui import QColor
+                           QPushButton, QMessageBox, QFrame)
 from PyQt5.QtCore import Qt, QPropertyAnimation, QEasingCurve, QPoint
 
 class ModernMessageBox(QDialog):
@@ -39,149 +38,49 @@ class ModernMessageBox(QDialog):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(20, 20, 20, 20)
         
-        # Conteneur principal avec ombre et bordure
         self.container = QFrame(self)
-        self.container.setObjectName("modernMessageBox")
+        self.container.setObjectName("dialogFrame")
         self.container.setFrameShape(QFrame.NoFrame)
-        
-        # Couleurs selon le type de message
-        if self.message_type == self.INFO:
-            bg_color = "#2c3e50"
-            accent_color = "#3498db"
-            icon_text = "ℹ️"
-        elif self.message_type == self.WARNING:
-            bg_color = "#2c3e50"
-            accent_color = "#f39c12"
-            icon_text = "⚠️"
-        elif self.message_type == self.CRITICAL:
-            bg_color = "#2c3e50"
-            accent_color = "#e74c3c"
-            icon_text = "❌"
-        else:  # QUESTION
-            bg_color = "#2c3e50"
-            accent_color = "#2ecc71"
-            icon_text = "❓"
-            
-        # Appliquer le style au conteneur
-        self.container.setStyleSheet(f"""
-            #modernMessageBox {{
-                background-color: {bg_color};
-                border: 1px solid {accent_color};
-                border-radius: 8px;
-            }}
-        """)
-        
-        # Ombre portée
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(20)
-        shadow.setColor(QColor(0, 0, 0, 150))
-        shadow.setOffset(0, 0)
-        self.container.setGraphicsEffect(shadow)
         
         # Layout du conteneur
         container_layout = QVBoxLayout(self.container)
-        container_layout.setContentsMargins(15, 15, 15, 15)
+        container_layout.setContentsMargins(20, 18, 20, 18)
+        container_layout.setSpacing(16)
         
         # Entête (titre et bouton fermer)
         header_layout = QHBoxLayout()
         
-        # Icône
-        icon_label = QLabel(icon_text)
-        icon_label.setStyleSheet("""
-            font-size: 24px;
-            margin-right: 10px;
-        """)
-        
-        # Titre
         title_label = QLabel(title)
-        title_label.setStyleSheet(f"""
-            color: {accent_color};
-            font-weight: bold;
-            font-size: 16px;
-        """)
+        title_label.setObjectName("dialogTitle")
+        title_label.setProperty("state", {self.WARNING: "warning", self.CRITICAL: "error"}.get(self.message_type, ""))
         
         # Espaceur
-        header_layout.addWidget(icon_label)
         header_layout.addWidget(title_label)
         header_layout.addStretch()
         
-        # Bouton fermer (pour les messages non-question)
-        if self.message_type != self.QUESTION:
-            close_button = QPushButton("×")
-            close_button.setFlat(True)
-            close_button.setFixedSize(30, 30)
-            close_button.setStyleSheet(f"""
-                QPushButton {{
-                    color: #ecf0f1;
-                    background-color: transparent;
-                    border: none;
-                    font-size: 20px;
-                    font-weight: bold;
-                }}
-                QPushButton:hover {{
-                    color: {accent_color};
-                }}
-                QPushButton:pressed {{
-                    color: #bdc3c7;
-                }}
-            """)
-            close_button.clicked.connect(self.reject)
-            header_layout.addWidget(close_button)
-        
         container_layout.addLayout(header_layout)
-        
-        # Ligne de séparation
-        separator = QFrame()
-        separator.setFrameShape(QFrame.HLine)
-        separator.setFrameShadow(QFrame.Sunken)
-        separator.setStyleSheet(f"background-color: {accent_color}; height: 1px;")
-        container_layout.addWidget(separator)
         
         # Contenu (message)
         text_label = QLabel(text)
         text_label.setWordWrap(True)
-        text_label.setStyleSheet("""
-            color: #ecf0f1;
-            font-size: 13px;
-            margin: 20px 0;
-            min-width: 300px;
-        """)
+        text_label.setTextFormat(Qt.PlainText)  # Peut contenir une réponse d'équipement
+        text_label.setMinimumWidth(340)
+        text_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         container_layout.addWidget(text_label)
         
         # Boutons
         button_layout = QHBoxLayout()
         button_layout.addStretch()
         
-        # Style commun des boutons
-        button_style = f"""
-            QPushButton {{
-                background-color: #34495e;
-                color: #ecf0f1;
-                border: 1px solid {accent_color};
-                border-radius: 4px;
-                padding: 6px 20px;
-                font-weight: bold;
-                min-width: 80px;
-            }}
-            QPushButton:hover {{
-                background-color: {accent_color};
-                color: #ffffff;
-            }}
-            QPushButton:pressed {{
-                background-color: #2c3e50;
-            }}
-        """
-        
         # Boutons selon le type de message
         if self.message_type == self.QUESTION:
             # Bouton Oui
             yes_button = QPushButton("Oui")
-            yes_button.setStyleSheet(button_style)
+            yes_button.setProperty("kind", "primary")
             yes_button.clicked.connect(self.accept_clicked)
             
             # Bouton Non
             no_button = QPushButton("Non")
-            no_button.setStyleSheet(button_style)
             no_button.clicked.connect(self.reject_clicked)
             
             button_layout.addWidget(yes_button)
@@ -189,7 +88,7 @@ class ModernMessageBox(QDialog):
         else:
             # Bouton OK
             ok_button = QPushButton("OK")
-            ok_button.setStyleSheet(button_style)
+            ok_button.setProperty("kind", "primary")
             ok_button.clicked.connect(self.accept)
             
             button_layout.addWidget(ok_button)

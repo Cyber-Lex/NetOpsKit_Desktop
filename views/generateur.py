@@ -16,6 +16,7 @@ from PyQt5.QtGui import QColor
 
 import paramiko
 from ui.modern_dialogs import ModernMessageBox
+from utils.theme_utils import set_state
 
 #########################
 # INVENTAIRE MINIMAL
@@ -545,11 +546,9 @@ class GenerateurConfigWidget(QWidget):
         layout.addLayout(form)
         self.reset_execute_btn = QPushButton("Exécuter la réinitialisation via SSH")
         self.reset_execute_btn.setObjectName("resetExecuteButton")
-        # Uniformiser la taille du bouton avec celui de sauvegarde
-        self.reset_execute_btn.setMinimumHeight(40)
-        self.reset_execute_btn.setMinimumWidth(220)
         self.reset_execute_btn.clicked.connect(self.reset_config_ssh)
-        layout.addWidget(self.reset_execute_btn)
+        layout.addStretch()
+        layout.addWidget(self.reset_execute_btn, 0, Qt.AlignLeft)
         self.reset_progress_bar = QProgressBar()
         self.reset_progress_bar.setValue(0)
         layout.addWidget(self.reset_progress_bar)
@@ -585,7 +584,7 @@ class GenerateurConfigWidget(QWidget):
             
             title_label = QLabel("Progression des restaurations Stormshield")
             title_label.setAlignment(Qt.AlignCenter)
-            title_label.setStyleSheet("font-weight: bold; font-size: 14px;")
+            title_label.setProperty("role", "heading")
             self.stormshield_progress_layout.addWidget(title_label)
             
             self.stormshield_progress_bars = {}
@@ -596,7 +595,6 @@ class GenerateurConfigWidget(QWidget):
                 ip_layout = QVBoxLayout(ip_frame)
                 
                 ip_label = QLabel(f"Équipement: {ip}")
-                ip_label.setStyleSheet("font-weight: bold;")
                 ip_layout.addWidget(ip_label)
                 
                 progress_bar = QProgressBar()
@@ -646,14 +644,7 @@ class GenerateurConfigWidget(QWidget):
             status_label.setText(message)
             
             if progress_value == 100:
-                progress_bar.setStyleSheet("QProgressBar::chunk { background-color: #27ae60; }")
-                status_label.setStyleSheet("color: #27ae60; font-weight: bold;")
-            elif progress_value > 70:
-                progress_bar.setStyleSheet("QProgressBar::chunk { background-color: #2980b9; }")
-            elif progress_value > 30:
-                progress_bar.setStyleSheet("QProgressBar::chunk { background-color: #f39c12; }")
-            else:
-                progress_bar.setStyleSheet("QProgressBar::chunk { background-color: #e67e22; }")
+                set_state(status_label, "ok")
             
             if progress_value % 25 == 0 or progress_value == 100:
                 self.log_text.append(f"[{ip}] {message} - {progress_value}%")
@@ -693,13 +684,12 @@ class GenerateurConfigWidget(QWidget):
         main_layout.addLayout(form)
         scp_layout = QHBoxLayout()
         scp_label = QLabel("Attention : SCP doit être activé")
-        scp_label.setStyleSheet("font-weight: bold;")
-        scp_layout.addStretch()
+        scp_label.setProperty("role", "hint")
         scp_layout.addWidget(scp_label)
         scp_layout.addStretch()
+        main_layout.addStretch()
         main_layout.addLayout(scp_layout)
         scp_button_layout = QHBoxLayout()
-        scp_button_layout.addStretch()
         self.enable_scp_btn = QPushButton("Générer configuration SCP")
         self.enable_scp_btn.setObjectName("generateSCPButton")
         self.enable_scp_btn.clicked.connect(self.generate_scp_activation_config)
@@ -711,22 +701,8 @@ class GenerateurConfigWidget(QWidget):
         separator.setFrameShadow(QFrame.Sunken)
         main_layout.addWidget(separator)
         exec_layout = QHBoxLayout()
-        exec_layout.addStretch()
         self.execute_backup_btn = QPushButton("Exécuter la sauvegarde via SCP")
         self.execute_backup_btn.setObjectName("executeBackupButton")
-        # Stylisation bouton sauvegarde
-        self.execute_backup_btn.setStyleSheet("""
-            QPushButton#executeBackupButton {
-                background-color: #2980b9;
-                color: white;
-                font-weight: bold;
-                border-radius: 5px;
-                padding: 8px 16px;
-            }
-            QPushButton#executeBackupButton:hover {
-                background-color: #1c5d99;
-            }
-        """)
         self.execute_backup_btn.clicked.connect(self.backup_config_scp)
         exec_layout.addWidget(self.execute_backup_btn)
         exec_layout.addStretch()
@@ -801,7 +777,7 @@ aaa authentication attempts login 3
         tab = QWidget()
         layout = QVBoxLayout(tab)
         header_label = QLabel("Tâches planifiées")
-        header_label.setAlignment(Qt.AlignCenter)
+        header_label.setProperty("role", "heading")
         layout.addWidget(header_label)
         self.tasks_table = QTableWidget()
         self.tasks_table.setColumnCount(7)
@@ -813,12 +789,14 @@ aaa authentication attempts login 3
         # Correction : Ajout des boutons sous le tableau (dans layout, pas dans btn_layout)
         btn_layout = QHBoxLayout()
         self.add_task_btn = QPushButton("Ajouter tâche")
+        self.add_task_btn.setProperty("kind", "primary")
         self.add_task_btn.clicked.connect(self.add_scheduled_task)
         btn_layout.addWidget(self.add_task_btn)
         self.edit_task_btn = QPushButton("Modifier tâche")
         self.edit_task_btn.clicked.connect(self.edit_scheduled_task)
         btn_layout.addWidget(self.edit_task_btn)
         self.delete_task_btn = QPushButton("Supprimer tâche")
+        self.delete_task_btn.setProperty("kind", "danger")
         self.delete_task_btn.clicked.connect(self.delete_scheduled_task)
         btn_layout.addWidget(self.delete_task_btn)
         self.toggle_task_btn = QPushButton("Activer/Désactiver")
@@ -827,6 +805,7 @@ aaa authentication attempts login 3
         self.run_task_btn = QPushButton("Exécuter maintenant")
         self.run_task_btn.clicked.connect(self.run_scheduled_task_now)
         btn_layout.addWidget(self.run_task_btn)
+        btn_layout.addStretch()
         layout.addLayout(btn_layout)
         
         self.refresh_scheduled_tasks()
@@ -870,7 +849,7 @@ aaa authentication attempts login 3
             self.tasks_table.setItem(row, 5, QTableWidgetItem(last_run))
             state = "Activé" if task.enabled else "Désactivé"
             state_item = QTableWidgetItem(state)
-            state_item.setForeground(QColor("#27ae60") if task.enabled else QColor("#e74c3c"))
+            state_item.setForeground(QColor("#5fd08a") if task.enabled else QColor("#9fb0bf"))
             self.tasks_table.setItem(row, 6, state_item)
 
     # ----------------------- MODIFICATIONS -----------------------

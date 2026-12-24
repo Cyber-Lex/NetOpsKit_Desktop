@@ -1,6 +1,7 @@
 from PyQt5.QtWidgets import (
-    QMainWindow, QTabWidget
+    QMainWindow, QScrollArea, QTabWidget
 )
+from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QIcon
 from utils.file_utils import get_resource_path
 
@@ -42,18 +43,25 @@ class ConfigGeneratorWindow(QMainWindow):
         self.syslog = SyslogServerGUI()
         self.stormshield = StormshieldConfigWidget()
 
-        # Ajout des onglets avec des labels (et emojis pour un style moderne)
-        self.configTabs.addTab(self.baseTab, "🌈 Base")
-        self.configTabs.addTab(self.switchTab, "🔌 Switch")
-        self.configTabs.addTab(self.cmeTab, "📞 CME")
-        self.configTabs.addTab(self.generateurTab, "🔨 Maintenance")
-        self.configTabs.addTab(self.maj, "🚧 Mise à Jours")    
-        self.configTabs.addTab(self.tftpTab, "💾 TFTP")
-        self.configTabs.addTab(self.syslog, "📊 SysLog")
-        self.configTabs.addTab(self.stormshield, "🔒 Stormshield")
-        self.configTabs.addTab(self.supervisionTab, "👁️ Supervision")
+        for title, tab in (
+            ("Base", self.baseTab),
+            ("Switch", self.switchTab),
+            ("CME", self.cmeTab),
+            ("Maintenance", self.generateurTab),
+            ("Mise à jour", self.maj),
+            ("TFTP", self.tftpTab),
+            ("Syslog", self.syslog),
+            ("Stormshield", self.stormshield),
+            ("Supervision", self.supervisionTab),
+        ):
+            # Défiler plutôt qu'écraser les champs quand la fenêtre est petite
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            tab.setObjectName("scrollPage")
+            scroll.setWidget(tab)
+            self.configTabs.addTab(scroll, title)
 
-
+        self.configTabs.setCornerWidget(self.home_page.backToHomeFromConfigButton, Qt.TopLeftCorner)
         self.home_page.generationPage.layout().addWidget(self.configTabs)
 
     def shutdown(self):

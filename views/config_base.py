@@ -1,10 +1,9 @@
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit, QPushButton,
-    QTextEdit, QMessageBox, QFileDialog, QLabel, QFrame, QApplication, QGraphicsDropShadowEffect,
-    QTabWidget, QComboBox, QCheckBox, QGroupBox
+    QTextEdit, QMessageBox, QFileDialog, QLabel, QFrame, QApplication, QTabWidget,
+    QComboBox, QCheckBox, QGroupBox
 )
-from PyQt5.QtCore import QPropertyAnimation, QEasingCurve, QSettings
-from PyQt5.QtGui import QColor
+from PyQt5.QtCore import QSettings
 import jinja2
 from datetime import datetime
 
@@ -13,7 +12,6 @@ class BaseConfigWidget(QWidget):
         super().__init__(parent)
         self.settings = QSettings("NetTools", "ConfigGenerator")
         self.initUI()
-        self.add_graphical_effects()
         self.load_saved_settings()
 
     def initUI(self):
@@ -105,6 +103,7 @@ class BaseConfigWidget(QWidget):
         self.generate_button.setObjectName("generateButton")
         self.generate_button.clicked.connect(self.generate_config)
         action_layout.addWidget(self.generate_button)
+        action_layout.addStretch()
         
         main_layout.addLayout(action_layout)
 
@@ -134,6 +133,7 @@ class BaseConfigWidget(QWidget):
         self.clear_button.setObjectName("clearButton")
         self.clear_button.clicked.connect(self.clear_config)
         result_actions.addWidget(self.clear_button)
+        result_actions.addStretch()
         
         result_layout.addLayout(result_actions)
         main_layout.addWidget(result_group)
@@ -154,16 +154,6 @@ class BaseConfigWidget(QWidget):
             input_field.setEchoMode(QLineEdit.Password)
         form_layout.addRow(label, input_field)
         return input_field
-
-    def add_graphical_effects(self):
-        """Ajoute une ombre portée sur les boutons principaux."""
-        for button in [self.generate_button, self.save_button, self.copy_button, self.clear_button]:
-            shadow_effect = QGraphicsDropShadowEffect(self)
-            shadow_effect.setBlurRadius(10)
-            shadow_effect.setXOffset(2)
-            shadow_effect.setYOffset(2)
-            shadow_effect.setColor(QColor(0, 0, 0, 160))
-            button.setGraphicsEffect(shadow_effect)
 
     def get_default_banner(self):
         """Renvoie la bannière MOTD par défaut."""
@@ -255,25 +245,12 @@ banner motd ^
             template = jinja2.Template(template_str)
             config_generated = template.render(**params)
             self.result_text.setPlainText(config_generated)
-            self.animate_result_text()
             self.status_bar.setText("Configuration générée avec succès.")
             QMessageBox.information(self, "Succès", "Configuration générée avec succès.")
         except Exception as e:
             self.result_text.setPlainText(f"Erreur de génération : {e}")
             self.status_bar.setText(f"Erreur : {e}")
             QMessageBox.warning(self, "Erreur", f"Erreur lors de la génération : {e}")
-
-    def animate_result_text(self):
-        """Anime l'apparition du texte généré pour un effet visuel agréable."""
-        self.result_text.setWindowOpacity(0)
-        animation = QPropertyAnimation(self.result_text, b"windowOpacity")
-        animation.setDuration(1000)
-        animation.setStartValue(0)
-        animation.setEndValue(1)
-        animation.setEasingCurve(QEasingCurve.InOutQuad)
-        animation.start()
-        # Conserver la référence à l'animation pour éviter sa destruction prématurée
-        self.animation = animation
 
     def save_config(self):
         """Sauvegarde la configuration générée dans un fichier."""

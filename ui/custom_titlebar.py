@@ -1,6 +1,8 @@
 from PyQt5.QtWidgets import QWidget, QHBoxLayout, QLabel
 from PyQt5.QtCore import Qt, QPoint
+from PyQt5.QtGui import QIcon
 from ui.custom_controls import WindowButton
+from utils.file_utils import get_resource_path
 
 class CustomTitleBar(QWidget):
     """Barre de titre personnalisée améliorée avec effets visuels et fonctionnalités supplémentaires"""
@@ -19,13 +21,13 @@ class CustomTitleBar(QWidget):
         self.layout.setContentsMargins(15, 0, 15, 0)  # Marges augmentées pour un meilleur espacement
         self.layout.setSpacing(6)
         
-        # Logo (peut être remplacé par une icône réelle)
-        self.logo_label = QLabel("🔧")
-        self.logo_label.setStyleSheet("color: #3498db; font-size: 18px; font-weight: bold;")
+        self.logo_label = QLabel()
+        logo = QIcon(get_resource_path("resources/logo/logo_netops.png"))
+        self.logo_label.setPixmap(logo.pixmap(24, 24))
         
         # Titre de l'application
         self.title_label = QLabel("NetOpsKit")
-        self.title_label.setStyleSheet("color: #ecf0f1; font-weight: bold; font-size: 14px;")
+        self.title_label.setObjectName("appTitle")
         
         # Conteneur pour les boutons de fenêtre
         self.window_buttons = QWidget()
@@ -50,17 +52,8 @@ class CustomTitleBar(QWidget):
         self.layout.addStretch(1)  # Séparateur élastique
         self.layout.addWidget(self.window_buttons)
         
-        # Appliquer un style à la barre de titre avec dégradé
-        self.setStyleSheet("""
-            CustomTitleBar {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                           stop:0 #1a2530, stop:1 #2c3e50);
-                border-top-left-radius: 8px;
-                border-top-right-radius: 8px;
-                border-bottom: 1px solid #3498db;
-            }
-        """)
-    
+        self.setAttribute(Qt.WA_StyledBackground)
+
     # Cette méthode est maintenue pour compatibilité mais ne fait plus rien
     def set_license_info(self, text):
         """Cette méthode est conservée pour compatibilité mais ne fait plus rien"""

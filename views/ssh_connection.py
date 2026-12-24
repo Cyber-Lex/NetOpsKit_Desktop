@@ -5,7 +5,7 @@ from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QLineEdit, QPushButton, QTextEdit, QMessageBox, QHBoxLayout, QProgressBar, 
     QLabel, QGroupBox, QGridLayout, QFileDialog
 )
-from PyQt5.QtCore import QThread, pyqtSignal
+from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QTextCursor
 
 # IOS signale un refus par une ligne commençant par « % »
@@ -200,10 +200,10 @@ class SSHConnection(QWidget):
         # Create the back button at the top
         # Pour éviter la duplication, on s'assure que cette propriété est publique
         # et qu'elle est accessible par HomePage
-        self.backToHomeButton = QPushButton("Retour")
+        self.backToHomeButton = QPushButton("‹  Accueil")
         self.backToHomeButton.setObjectName("backToHomeFromSSHButton")  
-        self.backToHomeButton.setMinimumHeight(40)
-        self.main_layout.addWidget(self.backToHomeButton)
+        self.backToHomeButton.setProperty("kind", "back")
+        self.main_layout.addWidget(self.backToHomeButton, 0, Qt.AlignLeft)
         
         # Connect back button to parent's show_home method if available
         # IMPORTANT: HomePage va prendre le contrôle de ce bouton, donc on ne connecte rien ici
@@ -311,13 +311,12 @@ class SSHConnection(QWidget):
         # Assurez-vous qu'il n'est créé qu'une seule fois
         self.inject_config_button = QPushButton("Injecter la config")
         self.inject_config_button.setObjectName("injectConfigButton")
-        self.inject_config_button.setMinimumHeight(40)
         self.inject_config_button.clicked.connect(self.open_file_dialog)
-        main_layout.addWidget(self.inject_config_button)
+        action_layout.insertWidget(1, self.inject_config_button)
+        action_layout.addStretch()
         
         # Status label aussi accessible par HomePage
         self.status_label = QLabel("Statut : déconnecté")
-        self.status_label.setMinimumHeight(30)
         self.status_label.setObjectName("sshStatusLabel")
         main_layout.addWidget(self.status_label)
         

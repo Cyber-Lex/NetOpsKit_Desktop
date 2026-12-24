@@ -17,10 +17,12 @@ from PyQt5.QtWidgets import (
     QPushButton, QLineEdit, QTableWidget, QTableWidgetItem, QHeaderView,
     QComboBox, QLabel, QSpinBox, QFileDialog, QMessageBox, QGroupBox,
     QTabWidget, QSplitter, QTreeWidget, QTreeWidgetItem, QCheckBox, QMenu,
-    QFrame, QTextBrowser
+    QTextBrowser
 )
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal, QObject, QSettings
 from PyQt5.QtGui import QColor, QBrush, QFont, QTextCursor
+
+from utils.theme_utils import set_state
 
 # Tente d'importer netifaces pour la détection des interfaces réseau
 try:
@@ -92,30 +94,21 @@ class SyslogParser:
     @staticmethod
     def get_severity_color(severity_num: int) -> str:
         colors = {
-            0: "#FF0000",  # Emergency - Rouge vif
-            1: "#FF1A1A",  # Alert - Rouge intense
-            2: "#FF3333",  # Critical - Rouge
-            3: "#FF6600",  # Error - Orange vif
-            4: "#FFCC00",  # Warning - Jaune-orange
-            5: "#FFFF00",  # Notice - Jaune
-            6: "#FFFFFF",  # Informational - Blanc
-            7: "#CCCCCC"   # Debug - Gris clair
+            0: "#FFFFFF",  # Emergency, sur fond rouge
+            1: "#FFFFFF",  # Alert, sur fond rouge
+            2: "#FFFFFF",  # Critical, sur fond rouge
+            3: "#FF8F80",  # Error
+            4: "#F0B95A",  # Warning
+            5: "#8CCBF7",  # Notice
+            6: "#E6ECF1",  # Informational
+            7: "#9FB0BF"   # Debug
         }
         return colors.get(severity_num, "#FFFFFF")
     
     @staticmethod
     def get_severity_background(severity_num: int) -> str:
         """Retourne une couleur de fond en fonction de la sévérité pour meilleure visibilité"""
-        bg_colors = {
-            0: "#990000",  # Emergency - Rouge foncé
-            1: "#CC0000",  # Alert - Rouge
-            2: "#CC3333",  # Critical - Rouge-brun
-            3: "#CC6600",  # Error - Orange foncé
-            4: None,       # Warning - Pas de fond
-            5: None,       # Notice - Pas de fond
-            6: None,       # Informational - Pas de fond
-            7: None        # Debug - Pas de fond
-        }
+        bg_colors = {0: "#8F1D12", 1: "#A32A1E", 2: "#B3372A"}
         return bg_colors.get(severity_num)
 
 class ServerConfig:
@@ -499,7 +492,7 @@ class HostLogWidget(QWidget):
     def initUI(self) -> None:
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
-        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setContentsMargins(4, 8, 4, 8)
         
         # Groupe pour les contrôles et la recherche
         controls_group = QGroupBox("Contrôles des logs")
@@ -519,16 +512,16 @@ class HostLogWidget(QWidget):
         search_layout.addWidget(self.search_host, 1)
         
         # Boutons d'action avec style cohérent
-        refresh_btn = QPushButton("🔄 Actualiser")
+        refresh_btn = QPushButton("Actualiser")
         refresh_btn.setObjectName("settingsButton")  # Style bleu info
         refresh_btn.clicked.connect(self.refreshHostList)
         
-        collapse_all_btn = QPushButton("📁 Replier tout")
+        collapse_all_btn = QPushButton("Replier tout")
         collapse_all_btn.setObjectName("settingsButton")  # Style bleu info
         collapse_all_btn.clicked.connect(self.collapseAllTabs)
         
         # Bouton pour définir le dossier de sauvegarde
-        save_folder_btn = QPushButton("📂 Dossier de sauvegarde")
+        save_folder_btn = QPushButton("Dossier de sauvegarde")
         save_folder_btn.setObjectName("saveButton")  # Style vert success
         save_folder_btn.clicked.connect(self.configureSaveFolder)
         
@@ -543,7 +536,6 @@ class HostLogWidget(QWidget):
         self.save_dir_layout = QHBoxLayout()
         self.save_dir_layout.addWidget(QLabel("Dossier de sauvegarde:"))
         self.save_dir_label = QLabel(self.config.log_directory)
-        self.save_dir_label.setStyleSheet("color: #3498db; font-weight: bold;")
         self.save_dir_layout.addWidget(self.save_dir_label, 1)
         
         controls_layout.addLayout(self.save_dir_layout)
@@ -565,7 +557,7 @@ class HostLogWidget(QWidget):
         
         # Étiquette pour la liste des hôtes
         hosts_label = QLabel("Liste des hôtes")
-        hosts_label.setProperty("subtitle", "true")
+        hosts_label.setProperty("role", "heading")
         host_panel_layout.addWidget(hosts_label)
         
         self.host_list = QTreeWidget()
@@ -667,7 +659,7 @@ class HostLogWidget(QWidget):
                 host_item = QTreeWidgetItem(network_item, [host])
                 # Ajouter une icône ou un indicateur si des logs sont disponibles
                 if self.hosts[host]["tab_index"] >= 0:
-                    host_item.setForeground(0, QBrush(QColor("#2980b9")))
+                    host_item.setForeground(0, QBrush(QColor("#6db8f2")))
                     host_item.setFont(0, QFont("", -1, QFont.Bold))
         
     def collapseAllTabs(self):
@@ -699,7 +691,7 @@ class HostLogWidget(QWidget):
                 tab_index = self.log_tabs.addTab(log_table, host)
                 self.hosts[host]["tab_index"] = tab_index
                 self.log_tabs.setCurrentIndex(tab_index)
-                item.setForeground(0, QBrush(QColor("#2980b9")))
+                item.setForeground(0, QBrush(QColor("#6db8f2")))
                 item.setFont(0, QFont("", -1, QFont.Bold))
                 
     def closeHostTab(self, index: int) -> None:
@@ -757,7 +749,7 @@ class StatsWidget(QWidget):
         uptime_card.setObjectName("sectionGroup")
         uptime_layout = QVBoxLayout(uptime_card)
         self.uptime_label = QLabel("0 secondes")
-        self.uptime_label.setProperty("subtitle", "true")
+        self.uptime_label.setProperty("role", "value")
         self.uptime_label.setAlignment(Qt.AlignCenter)
         uptime_layout.addWidget(self.uptime_label)
         info_layout.addWidget(uptime_card)
@@ -767,7 +759,7 @@ class StatsWidget(QWidget):
         msg_count_card.setObjectName("sectionGroup")
         msg_count_layout = QVBoxLayout(msg_count_card)
         self.msg_count_label = QLabel("0")
-        self.msg_count_label.setProperty("subtitle", "true")
+        self.msg_count_label.setProperty("role", "value")
         self.msg_count_label.setAlignment(Qt.AlignCenter)
         msg_count_layout.addWidget(self.msg_count_label)
         info_layout.addWidget(msg_count_card)
@@ -777,18 +769,12 @@ class StatsWidget(QWidget):
         msg_rate_card.setObjectName("sectionGroup")
         msg_rate_layout = QVBoxLayout(msg_rate_card)
         self.msg_rate_label = QLabel("0 / sec")
-        self.msg_rate_label.setProperty("subtitle", "true")
+        self.msg_rate_label.setProperty("role", "value")
         self.msg_rate_label.setAlignment(Qt.AlignCenter)
         msg_rate_layout.addWidget(self.msg_rate_label)
         info_layout.addWidget(msg_rate_card)
         
         layout.addWidget(info_panel)
-        
-        # Séparateur
-        line = QFrame()
-        line.setFrameShape(QFrame.HLine)
-        line.setFrameShadow(QFrame.Sunken)
-        layout.addWidget(line)
         
         # Panneau des statistiques détaillées avec onglets
         stats_tabs = QTabWidget()
@@ -836,7 +822,7 @@ class StatsWidget(QWidget):
         reset_btn = QPushButton("Réinitialiser les statistiques")
         reset_btn.setObjectName("clearButton")  # Rouge danger
         reset_btn.clicked.connect(self.resetStatsRequested)
-        layout.addWidget(reset_btn)
+        layout.addWidget(reset_btn, 0, Qt.AlignLeft)
         
     def resetStatsRequested(self):
         reply = QMessageBox.question(
@@ -898,7 +884,6 @@ class SyslogServerGUI(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_TITLE} - v{APP_VERSION}")
-        self.setMinimumSize(900, 650)
         self.config = ServerConfig()
         self.server = None
         self.active_hosts = set()  # Pour stocker les hôtes actifs
@@ -918,7 +903,7 @@ class SyslogServerGUI(QMainWindow):
         self.setCentralWidget(central_widget)
         main_layout = QVBoxLayout(central_widget)
         main_layout.setSpacing(10)
-        main_layout.setContentsMargins(20, 20, 20, 20)
+        main_layout.setContentsMargins(4, 8, 4, 8)
         main_layout.addWidget(self.tab_widget)
 
         # Connexion des signaux
@@ -927,8 +912,6 @@ class SyslogServerGUI(QMainWindow):
         # Barre d'état
         self.statusBar().showMessage("Prêt")
 
-        # Application du style général cohérent
-        self.applyStyles()
 
     def setupTabs(self):
         self.addConfigTab()
@@ -940,34 +923,28 @@ class SyslogServerGUI(QMainWindow):
         config_widget = QWidget()
         config_layout = QVBoxLayout(config_widget)
         config_layout.setSpacing(15)
-        config_layout.setContentsMargins(20, 20, 20, 20)
+        config_layout.setContentsMargins(4, 8, 4, 8)
 
         # Groupe Contrôle du Serveur
         server_controls = QGroupBox("Contrôle du Serveur")
         server_controls.setObjectName("sectionGroup")
         server_controls_layout = QHBoxLayout(server_controls)
-        self.start_button = QPushButton("🟢 Démarrer")
+        self.start_button = QPushButton("Démarrer")
         self.start_button.setObjectName("connectButton")
-        self.stop_button = QPushButton("🔴 Arrêter")
+        self.stop_button = QPushButton("Arrêter")
         self.stop_button.setObjectName("disconnectButton")
         self.stop_button.setEnabled(False)
         server_controls_layout.addWidget(self.start_button)
         server_controls_layout.addWidget(self.stop_button)
+        server_controls_layout.addStretch()
         config_layout.addWidget(server_controls)
 
         # Groupe État du Serveur
         status_group = QGroupBox("État du Serveur")
         status_group.setObjectName("sectionGroup")
         status_layout = QHBoxLayout(status_group)
-        self.status_label = QLabel("⚪ En attente")
-        self.status_label.setStyleSheet("""
-            padding: 5px;
-            border-radius: 3px;
-            background-color: #2c3e50;
-            color: #ecf0f1;
-            font-weight: bold;
-            font-size: 15px;
-        """)
+        self.status_label = QLabel("En attente")
+        set_state(self.status_label, "idle")
         status_layout.addWidget(self.status_label)
         config_layout.addWidget(status_group)
 
@@ -976,9 +953,7 @@ class SyslogServerGUI(QMainWindow):
         stats_group.setObjectName("sectionGroup")
         stats_layout = QHBoxLayout(stats_group)
         self.msg_count_label = QLabel("Messages: 0")
-        self.msg_count_label.setStyleSheet("color: #ecf0f1; font-weight: bold; font-size: 15px;")
         self.msg_rate_label = QLabel("Débit: 0/s")
-        self.msg_rate_label.setStyleSheet("color: #ecf0f1; font-weight: bold; font-size: 15px;")
         stats_layout.addWidget(self.msg_count_label)
         stats_layout.addWidget(self.msg_rate_label)
         config_layout.addWidget(stats_group)
@@ -989,14 +964,7 @@ class SyslogServerGUI(QMainWindow):
         log_layout = QVBoxLayout(log_group)
         self.log_text = QTextBrowser()
         self.log_text.setMaximumHeight(100)
-        self.log_text.setStyleSheet("""
-            background-color: #1e2a36;
-            color: #94a3b8;
-            border: 1px solid #3d566e;
-            border-radius: 6px;
-            font-family: 'Consolas', 'Courier New', monospace;
-            font-size: 13px;
-        """)
+        self.log_text.setObjectName("logArea")
         log_layout.addWidget(self.log_text)
         config_layout.addWidget(log_group)
 
@@ -1045,7 +1013,7 @@ class SyslogServerGUI(QMainWindow):
         logs_widget = QWidget()
         logs_layout = QVBoxLayout(logs_widget)
         logs_layout.setSpacing(10)
-        logs_layout.setContentsMargins(20, 20, 20, 20)
+        logs_layout.setContentsMargins(4, 8, 4, 8)
         
         # Contrôles améliorés pour la gestion des logs
         controls_layout = QHBoxLayout()
@@ -1086,27 +1054,12 @@ class SyslogServerGUI(QMainWindow):
         legend_group.setObjectName("sectionGroup")
         legend_layout = QHBoxLayout(legend_group)
         
-        # Création de labels colorés pour chaque niveau de sévérité
-        severities = [
-            ("Emergency (0)", "#FF0000", "#990000", True),
-            ("Alert (1)", "#FF1A1A", "#CC0000", True),
-            ("Critical (2)", "#FF3333", "#CC3333", True),
-            ("Error (3)", "#FF6600", "#CC6600", False),
-            ("Warning (4)", "#FFCC00", None, False),
-            ("Notice (5)", "#FFFF00", None, False),
-            ("Info (6)", "#FFFFFF", None, False),
-            ("Debug (7)", "#CCCCCC", None, False)
-        ]
-        
-        for name, color, bg, bold in severities:
-            label = QLabel(name)
-            style = f"color: {color}; border-radius: 3px; padding: 3px;"
-            if bg:
-                style += f" background-color: {bg};"
-            if bold:
-                style += " font-weight: bold;"
-            label.setStyleSheet(style)
+        for number, name in SyslogParser.SEVERITIES.items():
+            label = QLabel(f"{name} ({number})")
+            background = SyslogParser.get_severity_background(number) or "transparent"
+            label.setStyleSheet(f"color: {SyslogParser.get_severity_color(number)}; background: {background}; border-radius: 4px; padding: 3px 6px;")
             legend_layout.addWidget(label)
+        legend_layout.addStretch()
         
         logs_layout.addWidget(legend_group)
         
@@ -1115,183 +1068,12 @@ class SyslogServerGUI(QMainWindow):
     def addStatsTab(self):
         self.stats_widget = StatsWidget()
         self.stats_widget.reset_confirmed.connect(self.resetServerStats)
-        self.stats_widget.setContentsMargins(20, 20, 20, 20)
+        self.stats_widget.setContentsMargins(4, 8, 4, 8)
         self.tab_widget.addTab(self.stats_widget, "Statistiques")
 
     def addHostsTab(self):
         """Ajoute un onglet pour afficher les logs par hôte"""
         self.tab_widget.addTab(self.host_log_widget, "Logs par hôte")
-
-    def applyStyles(self):
-        self.setStyleSheet("""
-            QMainWindow, QWidget {
-                background-color: #2c3e50;
-                font-family: "Segoe UI", sans-serif;
-                color: #ecf0f1;
-                font-size: 13px;
-            }
-            QGroupBox {
-                background-color: #2c3e50;
-                border: 1px solid #3d566e;
-                border-radius: 8px;
-                margin-top: 12px;
-                padding-top: 14px;
-                font-weight: 500;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                subcontrol-position: top left;
-                padding-left: 10px;
-                background-color: #3498db;
-                color: white;
-                padding: 2px 10px;
-                border-radius: 3px;
-                margin-left: 8px;
-                font-weight: 500;
-            }
-            QLabel {
-                font-size: 13px;
-            }
-            QTabWidget::pane {
-                border: 1px solid #3d566e;
-                background-color: #34495e;
-                border-radius: 8px;
-                margin: 2px;
-                padding: 4px;
-            }
-            QTabBar::tab {
-                background: #2c3e50;
-                color: #bdc3c7;
-                padding: 8px 18px;
-                margin: 1px 1px 0 1px;
-                border: none;
-                border-top-left-radius: 8px;
-                border-top-right-radius: 8px;
-                min-width: 90px;
-                min-height: 28px;
-                font-size: 13px;
-                font-family: "Segoe UI", sans-serif;
-                font-weight: 500;
-                transition: background-color 0.2s, color 0.2s;
-            }
-            QTabBar::tab:hover {
-                background-color: #34495e;
-                color: #ecf0f1;
-            }
-            QTabBar::tab:selected {
-                background: #34495e;
-                border-top: 3px solid #3498db;
-                color: #ecf0f1;
-                font-weight: 600;
-            }
-            QTabBar::tab:disabled {
-                background: #7f8c8d;
-                color: #95a5a6;
-            }
-            
-            /* Styles pour les boutons */
-            QPushButton {
-                padding: 6px 12px;
-                border-radius: 4px;
-                                border: none;
-                background-color: #34495e;
-                color: #ecf0f1;
-                font-weight: 500;
-            }
-            QPushButton:hover {
-                background-color: #3d566e;
-            }
-            QPushButton:pressed {
-                background-color: #2c3e50;
-            }
-            
-            /* Styles spécifiques pour les boutons d'action */
-            QPushButton#connectButton {
-                background-color: #27ae60;
-                color: white;
-            }
-            QPushButton#connectButton:hover {
-                background-color: #2ecc71;
-            }
-            QPushButton#disconnectButton {
-                background-color: #c0392b;
-                color: white;
-            }
-            QPushButton#disconnectButton:hover {
-                background-color: #e74c3c;
-            }
-            QPushButton#saveButton {
-                background-color: #2980b9;
-                color: white;
-            }
-            QPushButton#saveButton:hover {
-                background-color: #3498db;
-            }
-            QPushButton#clearButton {
-                background-color: #c0392b;
-                color: white;
-            }
-            QPushButton#clearButton:hover {
-                background-color: #e74c3c;
-            }
-            QPushButton#settingsButton {
-                background-color: #16a085;
-                color: white;
-            }
-            QPushButton#settingsButton:hover {
-                background-color: #1abc9c;
-            }
-            
-            /* Styles pour les listes et tableaux */
-            QTableWidget, QTreeWidget, QListWidget {
-                background-color: #1e2a36;
-                alternate-background-color: #283747;
-                color: #ecf0f1;
-                border: 1px solid #3d566e;
-                border-radius: 4px;
-                selection-background-color: #3498db;
-                selection-color: #ffffff;
-            }
-            QHeaderView::section {
-                background-color: #34495e;
-                color: #ecf0f1;
-                padding: 5px;
-                border: 1px solid #2c3e50;
-            }
-            
-            /* Styles pour les combos et spinboxes */
-            QComboBox, QSpinBox, QLineEdit {
-                background-color: #1e2a36;
-                color: #ecf0f1;
-                border: 1px solid #3d566e;
-                border-radius: 4px;
-                padding: 5px;
-            }
-            QComboBox::drop-down {
-                subcontrol-origin: padding;
-                subcontrol-position: top right;
-                width: 20px;
-                border-left: 1px solid #3d566e;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #1e2a36;
-                color: #ecf0f1;
-                border: 1px solid #3d566e;
-                selection-background-color: #3498db;
-            }
-            
-            /* Style pour les étiquettes spéciales */
-            QLabel[title="true"] {
-                font-size: 16px;
-                font-weight: bold;
-                color: #3498db;
-            }
-            QLabel[subtitle="true"] {
-                font-size: 14px;
-                font-weight: bold;
-                color: #2ecc71;
-            }
-        """)
 
     def setupConnections(self):
         self.start_button.clicked.connect(self.startServer)
@@ -1354,15 +1136,15 @@ class SyslogServerGUI(QMainWindow):
     def onServerStarted(self, host: str, port: int) -> None:
         """Callback lorsque le serveur est démarré"""
         self.statusBar().showMessage(f"Serveur en cours d'exécution sur {host}:{port}")
-        self.status_label.setText("🟢 En cours d'exécution")
-        self.status_label.setStyleSheet("padding: 5px; border-radius: 3px; background-color: #27ae60; color: white; font-weight: bold;")
+        self.status_label.setText("En cours d'exécution")
+        set_state(self.status_label, "ok")
         self.addLogMessage(f"Serveur SYSLOG démarré sur {host}:{port}")
         
     def onServerStopped(self) -> None:
         """Callback lorsque le serveur est arrêté"""
         self.statusBar().showMessage("Serveur arrêté")
-        self.status_label.setText("🔴 Arrêté")
-        self.status_label.setStyleSheet("padding: 5px; border-radius: 3px; background-color: #e74c3c; color: white; font-weight: bold;")
+        self.status_label.setText("Arrêté")
+        set_state(self.status_label, "idle")
         self.addLogMessage("Serveur SYSLOG arrêté")
     
     def onNewMessage(self, timestamp: str, source: str, facility_num: int, severity_num: int, message: str) -> None:
@@ -1449,7 +1231,7 @@ class SyslogServerGUI(QMainWindow):
     def addLogMessage(self, message: str, error: bool = False) -> None:
         """Ajoute un message au journal de l'application"""
         timestamp = datetime.now().strftime("[%Y-%m-%d %H:%M:%S] ")
-        color = "#e74c3c" if error else "#3498db"  # Rouge ou bleu selon le style global
+        color = "#ff8f80" if error else "#b9c6d1"
         msg = f'<span style="color: {color};">{timestamp}{html.escape(message)}</span>'
         self.log_text.append(msg)
         # Assure que le dernier message ajouté est visible

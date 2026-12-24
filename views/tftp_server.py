@@ -19,6 +19,8 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, QObject, pyqtSignal, QTimer
 from PyQt5.QtGui import QBrush, QColor
 
+from utils.theme_utils import set_state
+
 # Tentative d'importation de netifaces pour obtenir les interfaces réseau
 try:
     import netifaces
@@ -357,12 +359,11 @@ class TFTPServerWidget(QWidget):
 
         # Adresse IP locale
         self.ip_label = QLabel("0.0.0.0")
-        self.ip_label.setStyleSheet("font-weight: bold;")
         config_layout.addRow("Adresse IP locale:", self.ip_label)
 
         # Statut du serveur
         self.status_label = QLabel("Arrêté")
-        self.status_label.setStyleSheet("color: red; font-weight: bold;")
+        set_state(self.status_label, "idle")
         config_layout.addRow("Statut:", self.status_label)
 
         config_group.setLayout(config_layout)
@@ -377,14 +378,11 @@ class TFTPServerWidget(QWidget):
         buttons_layout.addWidget(self.stop_button)
         main_layout.addLayout(buttons_layout)
 
-        # Appliquer des styles aux boutons
-        self.applyButtonStyle(self.start_button, "#4CAF50", "#45a049", "#3e8e41")
-        self.applyButtonStyle(self.stop_button, "#F44336", "#e57373", "#d32f2f")
-        self.applyButtonStyle(self.browse_button, "#607D8B", "#78909C", "#455A64")
+        self.start_button.setProperty("kind", "primary")
+        self.stop_button.setProperty("kind", "danger")
+        buttons_layout.addStretch()
         self.clear_log_button = QPushButton("Effacer le journal")
         self.save_log_button = QPushButton("Enregistrer le journal")
-        self.applyButtonStyle(self.clear_log_button, "#9E9E9E", "#BDBDBD", "#757575")
-        self.applyButtonStyle(self.save_log_button, "#9E9E9E", "#BDBDBD", "#757575")
 
         # Table des clients connectés
         clients_group = QGroupBox("Clients connectés")
@@ -419,41 +417,17 @@ class TFTPServerWidget(QWidget):
         log_group = QGroupBox("Journal du serveur TFTP")
         log_layout = QVBoxLayout()
         self.log_text = QTextEdit()
+        self.log_text.setObjectName("logArea")
         self.log_text.setReadOnly(True)
         self.log_text.setLineWrapMode(QTextEdit.WidgetWidth)
         log_layout.addWidget(self.log_text)
         log_buttons_layout = QHBoxLayout()
         log_buttons_layout.addWidget(self.clear_log_button)
         log_buttons_layout.addWidget(self.save_log_button)
+        log_buttons_layout.addStretch()
         log_layout.addLayout(log_buttons_layout)
         log_group.setLayout(log_layout)
         main_layout.addWidget(log_group)
-
-    def applyButtonStyle(self, button, base_color, hover_color, pressed_color):
-        style = f"""
-            QPushButton {{
-                background-color: {base_color};
-                color: white;
-                font-weight: bold;
-                border: none;
-                padding: 8px 16px;
-                border-radius: 4px;
-            }}
-            QPushButton:hover {{
-                background-color: {hover_color};
-            }}
-            QPushButton:pressed {{
-                background-color: {pressed_color};
-                padding-left: 12px;
-                padding-top: 12px;
-            }}
-        """
-        button.setStyleSheet(style)
-        from PyQt5.QtWidgets import QGraphicsDropShadowEffect
-        shadow = QGraphicsDropShadowEffect(button)
-        shadow.setBlurRadius(10)
-        shadow.setOffset(3, 3)
-        button.setGraphicsEffect(shadow)
 
     def connectSignals(self):
         self.browse_button.clicked.connect(self.browseRootDir)
@@ -507,7 +481,7 @@ class TFTPServerWidget(QWidget):
             self.server.start()
             
             self.status_label.setText("En cours d'exécution")
-            self.status_label.setStyleSheet("color: green; font-weight: bold;")
+            set_state(self.status_label, "ok")
             self.start_button.setEnabled(False)
             self.stop_button.setEnabled(True)
             self.port_spin.setEnabled(False)
@@ -522,7 +496,7 @@ class TFTPServerWidget(QWidget):
         if self.server:
             self.server.stop()
             self.status_label.setText("Arrêté")
-            self.status_label.setStyleSheet("color: red; font-weight: bold;")
+            set_state(self.status_label, "idle")
             self.start_button.setEnabled(True)
             self.stop_button.setEnabled(False)
             self.port_spin.setEnabled(True)
@@ -543,11 +517,11 @@ class TFTPServerWidget(QWidget):
     def addLogMessage(self, message, level="INFO", error=False):
         timestamp = datetime.now().strftime("[%Y-%m-%d %H:%M:%S] ")
         if error or level == "ERROR":
-            fmt = "<span style='color:red;font-weight:bold;'>"
+            fmt = "<span style='color:#ff8f80;'>"
         elif level == "WARNING":
-            fmt = "<span style='color:orange;'>"
+            fmt = "<span style='color:#f0b95a;'>"
         elif level == "DEBUG":
-            fmt = "<span style='color:gray;'>"
+            fmt = "<span style='color:#9fb0bf;'>"
         else:
             fmt = "<span>"
         self.log_text.append(fmt + timestamp + html.escape(message) + "</span>")
@@ -611,9 +585,9 @@ class TFTPServerWidget(QWidget):
                 status_text = "En cours" if not transfer.get('completed', False) else "Terminé"
                 status_item = QTableWidgetItem(status_text)
                 if status_text == "En cours":
-                    status_item.setForeground(QBrush(QColor("blue")))
+                    status_item.setForeground(QBrush(QColor("#6db8f2")))
                 else:
-                    status_item.setForeground(QBrush(QColor("green")))
+                    status_item.setForeground(QBrush(QColor("#5fd08a")))
                 self.transfers_table.setItem(row, 3, status_item)
                 typ = "Téléchargement" if transfer.get('direction', '') == 'download' else "Upload"
                 self.transfers_table.setItem(row, 4, QTableWidgetItem(typ))

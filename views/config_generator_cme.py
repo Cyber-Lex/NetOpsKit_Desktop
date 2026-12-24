@@ -289,7 +289,6 @@ class CMEConfigWidget(QMainWindow):
     
     def initUI(self):
         self.setWindowTitle("Générateur de configuration CME")
-        self.setMinimumSize(800, 600)
         
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
@@ -325,7 +324,9 @@ class CMEConfigWidget(QMainWindow):
         button_layout.addWidget(self.save_button)
         
         self.clear_form_button = QPushButton("Effacer")
+        self.clear_form_button.setObjectName("clearButton")
         button_layout.addWidget(self.clear_form_button)
+        button_layout.addStretch()
         
         main_layout.addLayout(button_layout)
         
@@ -457,8 +458,6 @@ class CMEConfigWidget(QMainWindow):
         firmware_row_layout.addWidget(self.external_firmware_path_edit)
         
         browse_btn = QPushButton("Parcourir...")
-        browse_btn.setFixedWidth(160)  # Largeur augmentée
-        browse_btn.setFixedHeight(32)  # Hauteur augmentée
         browse_btn.clicked.connect(self.browseFirmwareFile)
         firmware_row_layout.addWidget(browse_btn)
         

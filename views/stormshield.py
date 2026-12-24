@@ -3,11 +3,9 @@ import serial
 from serial.tools import list_ports
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit, QPushButton,
-    QTextEdit, QMessageBox, QFileDialog, QApplication, QGraphicsDropShadowEffect, QComboBox, QCheckBox,
-    QGroupBox
+    QTextEdit, QMessageBox, QFileDialog, QApplication, QComboBox, QCheckBox, QGroupBox
 )
 from PyQt5.QtCore import QSettings, QThread, pyqtSignal
-from PyQt5.QtGui import QColor
 
 # INTERFACE_MAP corrigé et commenté avec les numéros de ports physiques
 INTERFACE_MAP = {
@@ -138,7 +136,6 @@ class StormshieldConfigWidget(QWidget):
         super().__init__(parent)
         self.settings = QSettings("NetOpsKit", "Stormshield")
         self.initUI()
-        self.add_graphical_effects()
         self.load_saved_settings()
 
     def initUI(self):
@@ -189,7 +186,7 @@ class StormshieldConfigWidget(QWidget):
         self.refresh_com_btn.clicked.connect(self.refresh_com_ports)
         
         port_layout = QHBoxLayout()
-        port_layout.addWidget(self.com_port_combo)
+        port_layout.addWidget(self.com_port_combo, 1)
         port_layout.addWidget(self.refresh_com_btn)
         
         serial_layout.addRow("Port COM:", port_layout)
@@ -202,6 +199,7 @@ class StormshieldConfigWidget(QWidget):
         self.preview_btn.clicked.connect(self.preview_config)
         
         self.execute_btn = QPushButton("Exécuter")
+        self.execute_btn.setProperty("kind", "primary")
         self.execute_btn.clicked.connect(self.execute_config)
         
         self.save_btn = QPushButton("Sauvegarder")
@@ -210,6 +208,7 @@ class StormshieldConfigWidget(QWidget):
         action_layout.addWidget(self.preview_btn)
         action_layout.addWidget(self.execute_btn)
         action_layout.addWidget(self.save_btn)
+        action_layout.addStretch()
         
         main_layout.addLayout(action_layout)
         
@@ -217,7 +216,7 @@ class StormshieldConfigWidget(QWidget):
         self.console = QTextEdit()
         self.console.setReadOnly(True)
         self.console.setMinimumHeight(150)
-        self.console.setStyleSheet("background-color: #2b2b2b; color: #e6e6e6;")
+        self.console.setObjectName("logArea")
         main_layout.addWidget(self.console)
         
         # Initialiser les listes
@@ -252,15 +251,6 @@ class StormshieldConfigWidget(QWidget):
             self.update_console(f"{len(ports)} ports COM détectés")
         else:
             self.update_console("Aucun port COM détecté")
-
-    def add_graphical_effects(self):
-        shadow_buttons = [self.preview_btn, self.execute_btn, self.save_btn]
-        for button in shadow_buttons:
-            shadow = QGraphicsDropShadowEffect()
-            shadow.setBlurRadius(10)
-            shadow.setColor(QColor(0, 0, 0, 80))
-            shadow.setOffset(3, 3)
-            button.setGraphicsEffect(shadow)
 
     def validate_inputs(self):
         required_fields = [

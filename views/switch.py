@@ -1,14 +1,15 @@
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QFormLayout, QLineEdit, QPushButton, QTextEdit,
     QMessageBox, QFileDialog, QComboBox, QLabel, QListWidget, QListWidgetItem,
-    QHBoxLayout, QFrame, QGraphicsDropShadowEffect, QApplication, QGroupBox,
-    QTabWidget, QCheckBox, QSplitter, QDialog, QScrollArea
+    QHBoxLayout, QFrame, QApplication, QGroupBox, QTabWidget,
+    QCheckBox, QSplitter, QDialog, QScrollArea
 )
-from PyQt5.QtCore import Qt, QPropertyAnimation, QEasingCurve, QSettings, pyqtSignal
-from PyQt5.QtGui import QColor
+from PyQt5.QtCore import Qt, QSettings, pyqtSignal
 import jinja2
 from datetime import datetime
 import re
+
+from utils.theme_utils import set_state
 
 class SwitchConfigWidget(QWidget):
     # Dictionnaire des modèles de switch et leurs ports
@@ -223,10 +224,8 @@ class SwitchConfigWidget(QWidget):
         ]
         
         self.initUI()
-        self.add_graphical_effects()
         
         self.configChanged.connect(self.updatePortsDisplay)
-        self.setMinimumSize(900, 700)
         
         # Connecter le changement de modèle à la mise à jour de l'interface Layer 3
         self.model_combo.currentTextChanged.connect(self.updateLayer3CheckboxVisibility)
@@ -241,7 +240,6 @@ class SwitchConfigWidget(QWidget):
         # Onglets
         self.tab_widget = QTabWidget()
         self.tab_widget.setObjectName("switch_tab_widget")
-        self.tab_widget.setMinimumHeight(400)
         main_layout.addWidget(self.tab_widget)
         
         # Onglet "Base"
@@ -259,8 +257,7 @@ class SwitchConfigWidget(QWidget):
         self.model_combo = QComboBox()
         self.model_combo.addItems(sorted(list(self.MODELS_PORTS.keys())))
         self.model_combo.setToolTip("Sélectionnez le modèle du switch")
-        self.model_combo.setMaximumWidth(220)  # Réduit la largeur de la liste déroulante
-        self.model_combo.setMaxVisibleItems(6)  # Affiche moins d'éléments visibles
+        self.model_combo.setMaxVisibleItems(15)
         switch_form.addRow("Modèle de switch :", self.model_combo)
         self.hostname_edit = QLineEdit()
         self.hostname_edit.setPlaceholderText("Entrez le hostname du switch")
@@ -290,6 +287,7 @@ class SwitchConfigWidget(QWidget):
         self.clear_vlans_button.setObjectName("clearVlansButton")
         self.clear_vlans_button.clicked.connect(self.clearVlans)
         vlans_buttons.addWidget(self.clear_vlans_button)
+        vlans_buttons.addStretch()
         vlans_layout.addLayout(vlans_buttons)
         basic_scroll_layout.addWidget(vlans_group)
         
@@ -421,7 +419,7 @@ class SwitchConfigWidget(QWidget):
         self.clear_port_button.setObjectName("clearPortButton")
         self.clear_port_button.setToolTip("Effacer toutes les assignations de ports")
         self.clear_port_button.clicked.connect(self.clearPortForm)
-        ports_scroll_layout.addWidget(self.clear_port_button)
+        ports_scroll_layout.addWidget(self.clear_port_button, 0, Qt.AlignLeft)
         
         # Onglet "Avancée"
         advanced_tab = QWidget()
@@ -430,9 +428,6 @@ class SwitchConfigWidget(QWidget):
         self.advanced_scroll.setWidgetResizable(True)
         self.advanced_scroll.setWidget(advanced_tab)
         
-        # Définir une hauteur fixe pour empêcher l'interface de descendre
-        self.advanced_scroll.setMinimumHeight(400)
-        self.advanced_scroll.setMaximumHeight(600)
         
         # Layout pour l'onglet avancé avec alignement en haut
         advanced_layout = QVBoxLayout(advanced_tab)
@@ -454,7 +449,6 @@ class SwitchConfigWidget(QWidget):
         # CORRECTION: Groupe Layer 3 amélioré
         self.layer3_group = QGroupBox("Fonctionnalités Layer 3")
         self.layer3_group.setObjectName("layer3_group")
-        self.layer3_group.setStyleSheet("QGroupBox#layer3_group { border: 2px solid #0078D7; border-radius: 5px; }")
         layer3_layout = QVBoxLayout(self.layer3_group)
         
         # Layout pour l'option principale Layer 3
@@ -499,13 +493,12 @@ class SwitchConfigWidget(QWidget):
         
         self.generate_button = QPushButton("Générer la configuration Switch")
         self.generate_button.setObjectName("generateButton")
-        self.generate_button.setMinimumHeight(40)
         self.generate_button.clicked.connect(self.generate_config)
-        main_layout.addWidget(self.generate_button)
+        main_layout.addWidget(self.generate_button, 0, Qt.AlignLeft)
         
         self.result_text = QTextEdit()
         self.result_text.setReadOnly(True)
-        self.result_text.setMinimumHeight(50)
+        self.result_text.setObjectName("resultText")
         main_layout.addWidget(self.result_text)
 
         # Ajout des boutons d'action comme dans config_base
@@ -522,29 +515,10 @@ class SwitchConfigWidget(QWidget):
         self.clear_button.setObjectName("clearButton")
         self.clear_button.clicked.connect(self.clear_config)
         action_layout.addWidget(self.clear_button)
+        action_layout.addStretch()
         main_layout.addLayout(action_layout)
 
         self.updatePortsList()
-
-    def add_graphical_effects(self):
-        # Appliquer un effet d'ombre à tous les QPushButton de l'interface
-        for button in self.findChildren(QPushButton):
-            shadow = QGraphicsDropShadowEffect(self)
-            shadow.setBlurRadius(10)
-            shadow.setXOffset(2)
-            shadow.setYOffset(2)
-            shadow.setColor(QColor(0, 0, 0, 160))
-            button.setGraphicsEffect(shadow)
-
-    def animate_result_text(self):
-        self.result_text.setWindowOpacity(0)
-        animation = QPropertyAnimation(self.result_text, b"windowOpacity")
-        animation.setDuration(1000)
-        animation.setStartValue(0)
-        animation.setEndValue(1)
-        animation.setEasingCurve(QEasingCurve.InOutQuad)
-        animation.start()
-        self.animation = animation
 
     def updatePortsList(self):
         model = self.model_combo.currentText()
@@ -605,30 +579,9 @@ class SwitchConfigWidget(QWidget):
         """Affiche ou masque les options Layer 3 selon la compatibilité du modèle"""
         is_layer3_model = model_name in self.LAYER3_MODELS
         
-        # Débogage pour voir si le modèle est compatible
-        print(f"Modèle: {model_name}, Compatible Layer 3: {is_layer3_model}")
-        
-        # Màj de l'indication visuelle
-        if hasattr(self, 'layer3_indicator'):
-            if is_layer3_model:
-                self.layer3_indicator.setText("✓ Modèle compatible")
-                self.layer3_indicator.setStyleSheet("color: green; font-weight: bold;")
-            else:
-                self.layer3_indicator.setText("✗ Modèle non compatible")
-                self.layer3_indicator.setStyleSheet("color: red;")
-        
-        # Assurer que le groupe Layer 3 est toujours visible, mais les contrôles sont activés/désactivés
-        if hasattr(self, 'layer3_group'):
-            self.layer3_group.setVisible(True)  # Toujours visible
-            self.layer3_check.setEnabled(is_layer3_model)  # Activé seulement si compatible
-            
-            # Styliser pour indiquer clairement l'état
-            if is_layer3_model:
-                self.layer3_group.setStyleSheet("QGroupBox#layer3_group { border: 2px solid green; border-radius: 5px; }")
-            else:
-                self.layer3_group.setStyleSheet("QGroupBox#layer3_group { border: 2px solid #888888; border-radius: 5px; }")
-        else:
-            print("ERREUR: Attribut layer3_group non trouvé!")
+        self.layer3_indicator.setText("Modèle compatible" if is_layer3_model else "Modèle non compatible")
+        set_state(self.layer3_indicator, "ok" if is_layer3_model else "idle")
+        self.layer3_check.setEnabled(is_layer3_model)
         
         # Si le modèle n'est pas compatible Layer 3, décocher la case
         if not is_layer3_model and hasattr(self, 'layer3_check') and self.layer3_check.isChecked():
@@ -1001,7 +954,6 @@ ip routing
             template = jinja2.Template(template_str)
             config_generated = template.render(**params)
             self.result_text.setPlainText(config_generated)
-            self.animate_result_text()
         except Exception as e:
             self.result_text.setPlainText(f"Erreur de génération : {str(e)}")
             QMessageBox.warning(self, "Erreur", f"Erreur lors de la génération de la configuration : {str(e)}")

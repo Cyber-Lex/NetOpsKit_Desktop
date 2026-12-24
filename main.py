@@ -1,8 +1,6 @@
 import sys
-import os
 from PyQt5.QtWidgets import QApplication, QMessageBox
 from PyQt5.QtCore import Qt
-from utils.file_utils import get_resource_path
 from utils.theme_utils import apply_dark_theme
 from ui.modern_dialogs import ModernMessageBox
 from ui.main_window import MainWindow
@@ -20,28 +18,6 @@ def main():
         
         # Appliquer le thème sombre amélioré
         apply_dark_theme(app)
-        
-        # Variable globale pour suivre si le style a été chargé
-        app.style_loaded = False
-
-        try:
-            # Obtenir le chemin de style avec notre fonction d'utilitaire
-            style_path = get_resource_path('resources/style.qss')
-            
-            if os.path.exists(style_path):
-                with open(style_path, 'r', encoding='utf-8') as f:
-                    style_sheet = f.read()
-                    if style_sheet:
-                        print(f"Application du style: {style_path}")
-                        app.setStyleSheet(app.styleSheet() + "\n" + style_sheet)
-                        app.style_loaded = True
-                    else:
-                        print("Le fichier de style est vide")
-            else:
-                print(f"Fichier de style non trouvé: {style_path}")
-                
-        except Exception as style_error:
-            print(f"Erreur lors du chargement de la feuille de style : {style_error}")
         
         # Remplacer la fonction des boîtes de dialogue système standard par nos versions modernes
         original_question = QMessageBox.question

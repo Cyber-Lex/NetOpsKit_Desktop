@@ -11,13 +11,12 @@ from datetime import datetime
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton,
     QGraphicsView, QGraphicsScene, QMenu, QMessageBox, QComboBox,
-    QGraphicsObject, QInputDialog, QGraphicsLineItem, QGraphicsDropShadowEffect, QLabel, 
-    QProgressBar, QTableWidget, QTableWidgetItem, QHeaderView, QGroupBox, QFormLayout, QDialog,
-    QTextEdit, QFrame
+    QGraphicsObject, QInputDialog, QGraphicsLineItem, QLabel, QProgressBar, 
+    QTableWidget, QTableWidgetItem, QHeaderView, QGroupBox, QFormLayout, QDialog, QTextEdit,
+    QFrame
 )
 from PyQt5.QtGui import (
-    QBrush, QPen, QColor, QFont, QPainter, QPixmap, QLinearGradient,
-    QIcon, QCursor
+    QBrush, QPen, QColor, QFont, QPainter, QPixmap, QIcon
 )
 from PyQt5.QtCore import (
     QTimer, QRectF, Qt, pyqtSignal, QThreadPool, QLineF, QPropertyAnimation, QVariantAnimation,
@@ -29,20 +28,6 @@ from PyQt5.QtWidgets import QGraphicsItem
 # Import des workers optimisés
 ##############################################
 from worker.supervision_worker import PingWorker, ScanNetworkWorker
-
-##############################################
-# Classe personnalisée pour le QComboBox
-##############################################
-class CustomComboBox(QComboBox):
-    popupVisible = pyqtSignal(bool)
-    
-    def showPopup(self):
-        self.popupVisible.emit(True)
-        super().showPopup()
-    
-    def hidePopup(self):
-        self.popupVisible.emit(False)
-        super().hidePopup()
 
 ##############################################
 # Configuration du Logger
@@ -116,49 +101,39 @@ class StatusBlockEnhanced(QGraphicsObject):
         painter.setRenderHint(QPainter.Antialiasing)
         rect = self.boundingRect()
         
-        # Couleur de fond selon le statut
-        if self.inactive > 0 or self.warning > 0 or self.critical > 0:
-            gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-            gradient.setColorAt(0, QColor(231, 76, 60, 220))
-            gradient.setColorAt(1, QColor(192, 57, 43, 220))
-        else:
-            gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-            gradient.setColorAt(0, QColor(46, 204, 113, 220))
-            gradient.setColorAt(1, QColor(39, 174, 96, 220))
+        painter.setBrush(QColor("#202b37"))
+        painter.setPen(QPen(QColor("#ff8f80" if self.inactive else "#3a4b5a"), 1))
+        painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 8, 8)
         
-        painter.setBrush(QBrush(gradient))
-        painter.setPen(Qt.NoPen)
-        painter.drawRoundedRect(rect, 10, 10)
+        font = QFont(painter.font())
+        font.setPixelSize(14)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor("#e6ecf1"))
+        painter.drawText(QRectF(14, 10, self.width - 28, 22), Qt.AlignLeft | Qt.AlignVCenter, "Statut réseau")
         
-        # Bordure
-        painter.setPen(QPen(QColor(255, 255, 255, 30), 1))
-        painter.drawRoundedRect(rect, 10, 10)
+        font.setBold(False)
+        font.setPixelSize(13)
+        painter.setFont(font)
+        for row, (label, count, color) in enumerate((
+            ("Actifs", self.active, "#5fd08a"),
+            ("Inactifs", self.inactive, "#ff8f80"),
+            ("Alertes", self.warning, "#f0b95a"),
+            ("Critiques", self.critical, "#ff8f80"),
+        )):
+            line = QRectF(30, 38 + row * 20, self.width - 44, 20)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawEllipse(QRectF(14, line.center().y() - 4, 8, 8))
+            painter.setPen(QColor("#e6ecf1"))
+            painter.drawText(line, Qt.AlignLeft | Qt.AlignVCenter, label)
+            painter.drawText(line, Qt.AlignRight | Qt.AlignVCenter, str(count))
         
-        # Titre
-        title_rect = QRectF(5, 5, self.width - 10, 30)
-        painter.setPen(Qt.white)
-        painter.setFont(QFont("Arial", 12, QFont.Bold))  # Remplacé Segoe UI par Arial
-        painter.drawText(title_rect, Qt.AlignCenter, "Statut Réseau")
-        
-        # Ligne de séparation
-        painter.setPen(QPen(QColor(255, 255, 255, 50), 1))
-        painter.drawLine(10, 35, self.width - 10, 35)
-        
-        # Statistiques
-        painter.setPen(Qt.white)
-        painter.setFont(QFont("Arial", 9))  # Remplacé Segoe UI par Arial
-        y_offset = 50
-        painter.drawText(QRectF(10, y_offset, self.width-20, 20), Qt.AlignLeft, f"🟢 Actifs: {self.active}")
-        painter.drawText(QRectF(10, y_offset + 20, self.width-20, 20), Qt.AlignLeft, f"🔴 Inactifs: {self.inactive}")
-        painter.drawText(QRectF(10, y_offset + 40, self.width-20, 20), Qt.AlignLeft, f"⚠️ Alertes: {self.warning}")
-        painter.drawText(QRectF(10, y_offset + 60, self.width-20, 20), Qt.AlignLeft, f"❗ Critiques: {self.critical}")
-        
-        # Dernière mise à jour
-        update_rect = QRectF(5, self.height - 25, self.width - 10, 20)
-        painter.setFont(QFont("Arial", 8))  # Remplacé Segoe UI par Arial
-        painter.setPen(QColor(255, 255, 255, 150))
-        update_text = f"Màj: {self.last_update.strftime('%H:%M:%S')}"
-        painter.drawText(update_rect, Qt.AlignRight, update_text)
+        font.setPixelSize(11)
+        painter.setFont(font)
+        painter.setPen(QColor("#9fb0bf"))
+        painter.drawText(QRectF(14, self.height - 26, self.width - 28, 18), Qt.AlignRight,
+                         f"Màj : {self.last_update.strftime('%H:%M:%S')}")
 
     def setStatus(self, active, inactive, warning=0, critical=0):
         self.active = active
@@ -204,11 +179,11 @@ class ConnectionLine(QGraphicsLineItem):
             # Vérifier si les deux équipements sont actifs
             if self.start_item.reachable and self.end_item.reachable:
                 # Les deux sont joignables - ligne verte vive
-                self.line_color = QColor("#00cc00")  # Vert vif
+                self.line_color = QColor("#5fd08a")
                 self.is_active = True
             else:
                 # Au moins un n'est pas joignable - ligne rouge vive
-                self.line_color = QColor("#ff0000")  # Rouge vif
+                self.line_color = QColor("#ff8f80")
                 self.is_active = False
             
             # Motif de pointillés plus prononcé et visible
@@ -236,28 +211,14 @@ class ConnectionLine(QGraphicsLineItem):
 ##############################################
 # PulseEffect et BlinkEffect
 ##############################################
-class PulseEffect(QVariantAnimation):
-    def __init__(self, target, parent=None):
-        super().__init__(parent)
-        self.target = target
-        self.setStartValue(0.8)
-        self.setEndValue(1.0)
-        self.setDuration(800)
-        self.setLoopCount(-1)
-        self.setEasingCurve(QEasingCurve.InOutQuad)
-        self.valueChanged.connect(self.update_effect)
-        
-    def update_effect(self, value):
-        if self.target and self.target.scene() is not None:
-            self.target.setScale(value)
-
 class BlinkEffect(QVariantAnimation):
     def __init__(self, target, parent=None):
         super().__init__(parent)
         self.target = target
-        self.setStartValue(0.4)
+        self.setStartValue(1.0)
+        self.setKeyValueAt(0.5, 0.55)
         self.setEndValue(1.0)
-        self.setDuration(500)
+        self.setDuration(1200)
         self.setLoopCount(-1)
         self.valueChanged.connect(self.update_effect)
         
@@ -298,10 +259,7 @@ class EquipmentItem(QGraphicsObject):
         # Chargement sécurisé de l'icône
         self.load_icon(icon_path)
         
-        self.add_shadow()
         self.blink_effect = BlinkEffect(self)
-        self.pulse_effect = PulseEffect(self)
-        self.animation_active = False
         self.setAcceptHoverEvents(True)
 
     def load_icon(self, icon_path):
@@ -330,16 +288,6 @@ class EquipmentItem(QGraphicsObject):
         self.pixmap = QPixmap(64, 64)
         self.pixmap.fill(QColor("#3498db"))
 
-    def add_shadow(self):
-        try:
-            shadow = QGraphicsDropShadowEffect()
-            shadow.setBlurRadius(15)
-            shadow.setOffset(3, 3)
-            shadow.setColor(QColor(0, 0, 0, 120))
-            self.setGraphicsEffect(shadow)
-        except Exception as e:
-            logger.warning(f"Impossible d'ajouter l'ombre: {e}")
-
     def boundingRect(self):
         return QRectF(-5, -5, self.width + 10, self.height + 10)
 
@@ -347,77 +295,41 @@ class EquipmentItem(QGraphicsObject):
         painter.setRenderHint(QPainter.Antialiasing, True)
         base_rect = QRectF(0, 0, self.width, self.height)
         
-        # Gradient de fond selon l'état
         if not self.reachable:
-            gradient = QLinearGradient(0, 0, 0, self.height)
-            gradient.setColorAt(0, QColor(231, 76, 60, 220))
-            gradient.setColorAt(1, QColor(192, 57, 43, 220))
-        elif self.isSelected():
-            gradient = QLinearGradient(0, 0, 0, self.height)
-            gradient.setColorAt(0, QColor(52, 152, 219, 200))
-            gradient.setColorAt(1, QColor(41, 128, 185, 200))
+            status_text, status_color = "Hors ligne", QColor("#ff8f80")
+        elif self.critical:
+            status_text, status_color = "Critique", QColor("#ff8f80")
+        elif self.warning:
+            status_text, status_color = "Alerte", QColor("#f0b95a")
         else:
-            gradient = QLinearGradient(0, 0, 0, self.height)
-            if self.custom_color:
-                gradient.setColorAt(0, QColor(self.custom_color.red(), self.custom_color.green(), self.custom_color.blue(), 180))
-                gradient.setColorAt(1, QColor(int(self.custom_color.red()*0.8), int(self.custom_color.green()*0.8), int(self.custom_color.blue()*0.8), 180))
-            else:
-                gradient.setColorAt(0, QColor(46, 204, 113, 180))
-                gradient.setColorAt(1, QColor(39, 174, 96, 180))
+            status_text, status_color = "En ligne", QColor("#5fd08a")
         
-        painter.setBrush(QBrush(gradient))
-        painter.setPen(Qt.NoPen)
-        painter.drawRoundedRect(base_rect, 10, 10)
-        
-        # Bordure de sélection
-        if self.isSelected():
-            painter.setPen(QPen(QColor("#f1c40f"), 2, Qt.SolidLine))
-            painter.setBrush(Qt.NoBrush)
-            painter.drawRoundedRect(base_rect, 10, 10)
+        painter.setBrush(self.custom_color.darker(220) if self.custom_color else QColor("#202b37"))
+        painter.setPen(QPen(QColor("#6db8f2"), 2) if self.isSelected() else QPen(status_color.darker(150), 1))
+        painter.drawRoundedRect(base_rect, 8, 8)
         
         # Icône
-        icon_rect = QRectF(10, 10, self.width - 20, 80)
-        if not self.pixmap.isNull():
-            scaled = self.pixmap.scaled(int(icon_rect.width()), int(icon_rect.height()),
-                                        Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            x = (self.width - scaled.width()) / 2
-            painter.drawPixmap(int(x), 10, scaled)
+        icon_rect = QRectF(10, 10, self.width - 20, 76)
+        scaled = self.pixmap.scaled(int(icon_rect.width()), int(icon_rect.height()),
+                                    Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        painter.drawPixmap(int((self.width - scaled.width()) / 2), 10, scaled)
         
-        # Nom
-        text_rect = QRectF(5, 90, self.width - 10, 30)
-        painter.setPen(QColor(0, 0, 0, 100))
-        painter.setFont(QFont("Arial", 10, QFont.Bold))  # Remplacé Segoe UI par Arial
-        painter.drawText(text_rect.adjusted(1, 1, 1, 1), Qt.AlignCenter, self.name)
-        painter.setPen(Qt.white)
-        painter.drawText(text_rect, Qt.AlignCenter, self.name)
+        font = QFont(painter.font())
+        font.setPixelSize(13)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor("#e6ecf1"))
+        name = painter.fontMetrics().elidedText(self.name, Qt.ElideRight, self.width - 12)
+        painter.drawText(QRectF(6, 88, self.width - 12, 20), Qt.AlignCenter, name)
         
-        # IP
-        ip_rect = QRectF(5, 110, self.width - 10, 20)
-        painter.setFont(QFont("Arial", 8))  # Remplacé Segoe UI par Arial
-        painter.drawText(ip_rect, Qt.AlignCenter, self.ip)
+        font.setBold(False)
+        font.setPixelSize(12)
+        painter.setFont(font)
+        painter.setPen(QColor("#b9c6d1"))
+        painter.drawText(QRectF(6, 107, self.width - 12, 18), Qt.AlignCenter, self.ip)
         
-        # Statut
-        status_rect = QRectF(0, 130, self.width, 20)
-        if not self.reachable:
-            status_text = "Hors ligne"
-            status_icon = "❌"
-        elif self.critical:
-            status_text = "CRITIQUE"
-            status_icon = "❗"
-        elif self.warning:
-            status_text = "ALERTE"
-            status_icon = "⚠️"
-        else:
-            status_text = "En ligne"
-            status_icon = "✅"
-        
-        painter.setPen(QColor(0, 0, 0, 100))
-        painter.setFont(QFont("Arial", 12, QFont.Bold))  # Remplacé Segoe UI par Arial
-        painter.drawText(status_rect.adjusted(1, 1, 1, 1), Qt.AlignCenter, f"{status_icon} {status_text}")
-        
-        status_color = QColor("#e74c3c") if not self.reachable else QColor("#2ecc71")
         painter.setPen(status_color)
-        painter.drawText(status_rect, Qt.AlignCenter, f"{status_icon} {status_text}")
+        painter.drawText(QRectF(6, 126, self.width - 12, 18), Qt.AlignCenter, f"●  {status_text}")
 
     def update_status(self, reachable, latency=0):
         changed = reachable != self.reachable or not self.ping_history
@@ -469,50 +381,26 @@ class EquipmentItem(QGraphicsObject):
             menu = QMenu()
             
             # Actions principales
-            details_action = menu.addAction("📊 Afficher les détails")
+            details_action = menu.addAction("Afficher les détails")
             details_action.triggered.connect(self.show_details_safe)
             
-            history_action = menu.addAction("📈 Historique")
+            history_action = menu.addAction("Historique")
             history_action.triggered.connect(self.show_ping_history_safe)
             
             menu.addSeparator()
             
             # Actions de modification
-            rename_action = menu.addAction("✏️ Renommer")
+            rename_action = menu.addAction("Renommer")
             rename_action.triggered.connect(self.rename_equipment_safe)
             
-            change_icon_action = menu.addAction("🎨 Changer l'icône")
+            change_icon_action = menu.addAction("Changer l'icône")
             change_icon_action.triggered.connect(self.change_icon_from_menu_safe)
             
             menu.addSeparator()
             
             # Actions dangereuses
-            delete_action = menu.addAction("🗑️ Supprimer")
+            delete_action = menu.addAction("Supprimer")
             delete_action.triggered.connect(self.remove_equipment_safe)
-            
-            # Styles pour le menu
-            menu.setStyleSheet("""
-                QMenu {
-                    background-color: #2c3e50;
-                    border: 1px solid #3498db;
-                    border-radius: 6px;
-                    padding: 4px;
-                }
-                QMenu::item {
-                    background-color: transparent;
-                    padding: 8px 16px;
-                    border-radius: 4px;
-                    color: #ecf0f1;
-                }
-                QMenu::item:selected {
-                    background-color: #3498db;
-                }
-                QMenu::separator {
-                    height: 1px;
-                    background-color: #34495e;
-                    margin: 4px 8px;
-                }
-            """)
             
             menu.exec_(event.screenPos())
             
@@ -548,7 +436,7 @@ class EquipmentItem(QGraphicsObject):
             for i, (timestamp, status, latency) in enumerate(self.ping_history):
                 table.setItem(i, 0, QTableWidgetItem(timestamp.strftime("%H:%M:%S")))
                 status_item = QTableWidgetItem("En ligne" if status else "Hors ligne")
-                status_item.setForeground(QBrush(QColor("#2ecc71" if status else "#e74c3c")))
+                status_item.setForeground(QBrush(QColor("#5fd08a" if status else "#ff8f80")))
                 table.setItem(i, 1, status_item)
                 
                 table.setItem(i, 2, QTableWidgetItem(f"{latency:.2f}" if status else ""))
@@ -619,7 +507,7 @@ class EquipmentItem(QGraphicsObject):
             name_edit = QLineEdit(self.name)
             ip_edit = QLineEdit(self.ip)
             
-            status_text = "🟢 En ligne" if self.reachable else "🔴 Hors ligne"
+            status_text = "En ligne" if self.reachable else "Hors ligne"
             status_label = QLabel(status_text)
             
             info_layout.addRow("Nom:", name_edit)
@@ -637,8 +525,8 @@ class EquipmentItem(QGraphicsObject):
             
             # Boutons
             buttons_layout = QHBoxLayout()
-            save_btn = QPushButton("💾 Sauvegarder")
-            close_btn = QPushButton("❌ Fermer")
+            save_btn = QPushButton("Sauvegarder")
+            close_btn = QPushButton("Fermer")
             buttons_layout.addWidget(save_btn)
             buttons_layout.addWidget(close_btn)
             layout.addLayout(buttons_layout)
@@ -686,8 +574,6 @@ class SupervisionWidget(QWidget):
         self.connection_start_item = None
         self.threadpool = QThreadPool()
         self.threadpool.setMaxThreadCount(20)
-        self.combo_box_active = False
-        self.controls_expanded = False
         self.network_scan_worker = None
         
         self.initUI()
@@ -736,39 +622,8 @@ class SupervisionWidget(QWidget):
     def initUI(self):
         main_layout = QVBoxLayout(self)
         
-        # Contrôles
-        self.controls_container = QWidget()
-        self.controls_container.setMinimumHeight(30)
-        controls_container_layout = QVBoxLayout(self.controls_container)
-        controls_container_layout.setContentsMargins(0, 0, 0, 0)
-        
-        # En-tête
-        header_widget = QWidget()
-        header_layout = QHBoxLayout(header_widget)
-        self.toggle_label = QLabel("⯆ Panneau de contrôle")
-        self.toggle_label.setStyleSheet("""
-            QLabel {
-                color: #3498db;
-                font-weight: bold;
-                padding: 5px;
-                border-radius: 4px;
-                background-color: rgba(52, 152, 219, 0.1);
-            }
-            QLabel:hover {
-                background-color: rgba(52, 152, 219, 0.2);
-            }
-        """)
-        self.toggle_label.setCursor(QCursor(Qt.PointingHandCursor))
-        self.toggle_label.mousePressEvent = self.toggle_controls_event
-        header_layout.addWidget(self.toggle_label)
-        controls_container_layout.addWidget(header_widget)
-        
-        # Panneau de contrôles
-        self.controls_frame = QFrame()
-        self.controls_frame.setFrameShape(QFrame.StyledPanel)
-        self.controls_frame.setVisible(False)
-        self.controls_frame.setMaximumHeight(0)
-        controls_layout = QVBoxLayout(self.controls_frame)
+        controls_layout = QVBoxLayout()
+        main_layout.addLayout(controls_layout)
         
         # Contrôles d'équipement
         equipment_controls = QHBoxLayout()
@@ -776,13 +631,12 @@ class SupervisionWidget(QWidget):
         self.name_edit.setPlaceholderText("Nom de l'équipement")
         self.ip_edit = QLineEdit()
         self.ip_edit.setPlaceholderText("IP (ou sous-réseau)")
-        self.icon_combo = CustomComboBox()
+        self.icon_combo = QComboBox()
         self.icon_combo.addItems(["PC", "Routeur", "Switch", "Switch L3", "Firewall", "Default"])
-        self.icon_combo.popupVisible.connect(self.on_combo_popup_visible)
-        self.icon_combo.currentTextChanged.connect(self.on_icon_selection_changed)
         self.add_button = QPushButton("Ajouter")
         self.add_button.clicked.connect(self.add_equipment)
-        self.scan_button = QPushButton("Scanner Réseau")
+        self.scan_button = QPushButton("Scanner le réseau")
+        self.scan_button.setProperty("kind", "primary")
         self.scan_button.clicked.connect(self.start_network_discovery)
         
         equipment_controls.addWidget(self.name_edit)
@@ -798,17 +652,13 @@ class SupervisionWidget(QWidget):
         self.progress_bar.setTextVisible(True)
         self.progress_bar.setFormat("Prêt")
         self.progress_bar.setValue(0)
-        self.cancel_scan_button = QPushButton("❌")
-        self.cancel_scan_button.setToolTip("Annuler le scan")
-        self.cancel_scan_button.setFixedSize(30, 30)
+        self.cancel_scan_button = QPushButton("Annuler le scan")
+        self.cancel_scan_button.setProperty("kind", "danger")
         self.cancel_scan_button.clicked.connect(self.cancel_network_scan)
         self.cancel_scan_button.setVisible(False)
         progress_layout.addWidget(self.progress_bar, 1)
         progress_layout.addWidget(self.cancel_scan_button, 0)
         controls_layout.addLayout(progress_layout)
-        
-        controls_container_layout.addWidget(self.controls_frame)
-        main_layout.addWidget(self.controls_container)
         
         # Scène graphique
         self.scene = QGraphicsScene()
@@ -823,61 +673,6 @@ class SupervisionWidget(QWidget):
         self.scene.addItem(self.status_block)
         self.status_block.setPos(580, 10)
         
-        # Mouse tracking
-        self.controls_container.setMouseTracking(True)
-        self.controls_container.enterEvent = self.controls_hover_enter
-        self.controls_container.leaveEvent = self.controls_hover_leave
-
-    def on_combo_popup_visible(self, visible):
-        self.combo_box_active = visible
-
-    def controls_hover_enter(self, event):
-        if not self.controls_expanded:
-            self.toggle_controls(True)
-
-    def controls_hover_leave(self, event):
-        QTimer.singleShot(300, self.check_controls_leave)
-
-    def check_controls_leave(self):
-        if (self.controls_container.underMouse() or 
-            self.icon_combo.underMouse() or 
-            self.combo_box_active):
-            return
-        if self.controls_expanded:
-            self.toggle_controls(False)
-
-    def toggle_controls_event(self, event):
-        self.toggle_controls()
-
-    def toggle_controls(self, expand=None):
-        target_expanded = expand if expand is not None else not self.controls_expanded
-        
-        try:
-            self.controls_animation = QPropertyAnimation(self.controls_frame, b"maximumHeight")
-            self.controls_animation.setDuration(250)
-            self.controls_animation.setEasingCurve(QEasingCurve.OutCubic)
-            
-            if not target_expanded:
-                self.controls_animation.setStartValue(self.controls_frame.height())
-                self.controls_animation.setEndValue(0)
-                self.controls_animation.finished.connect(lambda: self.controls_frame.setVisible(False))
-                self.toggle_label.setText("⯆ Panneau de contrôle")
-                self.controls_expanded = False
-            else:
-                self.controls_frame.setVisible(True)
-                original_height = self.controls_frame.sizeHint().height()
-                self.controls_animation.setStartValue(0)
-                self.controls_animation.setEndValue(original_height)
-                self.toggle_label.setText("⯅ Panneau de contrôle")
-                self.controls_expanded = True
-                
-            self.controls_animation.start()
-        except Exception as e:
-            logger.error(f"Erreur animation contrôles: {e}")
-
-    def on_icon_selection_changed(self, icon_text):
-        logger.debug(f"Icône sélectionnée : {icon_text}")
-
     def get_icon_path(self, icon_choice):
         """Retourne le chemin vers l'icône sélectionnée"""
         try:
@@ -1194,8 +989,7 @@ class SupervisionWidget(QWidget):
             self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog)
             self.setAttribute(Qt.WA_TranslucentBackground)
             self.setModal(True)
-            self.setMinimumWidth(1000)
-            self.setMinimumHeight(800)
+            self.setMinimumSize(860, 560)
             
             # Variables pour le déplacement de la fenêtre
             self.dragging = False
@@ -1209,73 +1003,8 @@ class SupervisionWidget(QWidget):
             main_layout = QVBoxLayout(self)
             main_layout.setContentsMargins(20, 20, 20, 20)
             
-            # Conteneur principal avec ombre et bordure
             self.container = QFrame(self)
-            self.container.setObjectName("modernScanResults")
-            self.container.setFrameShape(QFrame.NoFrame)
-            
-            # Style du conteneur
-            self.container.setStyleSheet("""
-                #modernScanResults {
-                    background-color: #2c3e50;
-                    border: 1px solid #3498db;
-                    border-radius: 8px;
-                }
-                QLabel {
-                    color: #ecf0f1;
-                }
-                QTableWidget {
-                    background-color: #34495e;
-                    border: 1px solid #3498db;
-                    border-radius: 4px;
-                    gridline-color: #2c3e50;
-                    color: #ecf0f1;
-                }
-                QTableWidget::item {
-                    padding: 5px;
-                }
-                QHeaderView::section {
-                    background-color: #2c3e50;
-                    color: #3498db;
-                    padding: 8px;
-                    border: none;
-                    font-weight: bold;
-                }
-                QLineEdit {
-                    background-color: #34495e;
-                    border: 1px solid #3498db;
-                    border-radius: 4px;
-                    padding: 8px;
-                    color: #ecf0f1;
-                }
-                QComboBox {
-                    background-color: #34495e;
-                    border: 1px solid #3498db;
-                    border-radius: 4px;
-                    padding: 5px;
-                    color: #ecf0f1;
-                }
-                QPushButton {
-                    background-color: #3498db;
-                    color: #ffffff;
-                    border: none;
-                    padding: 8px 15px;
-                    border-radius: 4px;
-                }
-                QPushButton:hover {
-                    background-color: #2980b9;
-                }
-                QPushButton:pressed {
-                    background-color: #2472a4;
-                }
-            """)
-            
-            # Ombre portée
-            shadow = QGraphicsDropShadowEffect(self)
-            shadow.setBlurRadius(20)
-            shadow.setColor(QColor(0, 0, 0, 150))
-            shadow.setOffset(0, 0)
-            self.container.setGraphicsEffect(shadow)
+            self.container.setObjectName("dialogFrame")
             
             # Layout du conteneur
             container_layout = QVBoxLayout(self.container)
@@ -1285,52 +1014,20 @@ class SupervisionWidget(QWidget):
             header_layout = QHBoxLayout()
             
             title_label = QLabel("Résultats du scan réseau")
-            title_label.setStyleSheet("""
-                color: #3498db;
-                font-weight: bold;
-                font-size: 16px;
-            """)
-            
-            close_button = QPushButton("×")
-            close_button.setFlat(True)
-            close_button.setFixedSize(30, 30)
-            close_button.setStyleSheet("""
-                QPushButton {
-                    background-color: transparent;
-                    color: #ecf0f1;
-                    font-size: 20px;
-                    font-weight: bold;
-                }
-                QPushButton:hover {
-                    color: #e74c3c;
-                }
-            """)
-            close_button.clicked.connect(self.reject)
+            title_label.setObjectName("dialogTitle")
             
             header_layout.addWidget(title_label)
             header_layout.addStretch()
-            header_layout.addWidget(close_button)
             container_layout.addLayout(header_layout)
-            
-            # Séparateur
-            separator = QFrame()
-            separator.setFrameShape(QFrame.HLine)
-            separator.setFrameShadow(QFrame.Sunken)
-            separator.setStyleSheet("background-color: #3498db;")
-            container_layout.addWidget(separator)
             
             # Information sur le nombre d'appareils
             info_label = QLabel(f"Appareils découverts : {len(self.discovered_devices)}")
-            info_label.setStyleSheet("""
-                margin-top: 10px;
-                margin-bottom: 10px;
-                color: #3498db;
-            """)
+            info_label.setProperty("role", "hint")
             container_layout.addWidget(info_label)
             
             # Barre de recherche
             search_input = QLineEdit()
-            search_input.setPlaceholderText("🔍 Rechercher...")
+            search_input.setPlaceholderText("Rechercher par IP ou par nom")
             container_layout.addWidget(search_input)
             
             # Table des résultats
@@ -1350,58 +1047,11 @@ class SupervisionWidget(QWidget):
             self.table.setColumnWidth(3, 150)  # Plus large pour le bouton Ajouter
             
             # Configuration des lignes
-            self.table.verticalHeader().setDefaultSectionSize(50)  # Hauteur de ligne augmentée
+            self.table.verticalHeader().setDefaultSectionSize(46)
             self.table.setAlternatingRowColors(True)
-            self.table.setShowGrid(True)  # Afficher la grille
-            
-            # Style détaillé pour la table et ses éléments
-            self.table.setStyleSheet(self.table.styleSheet() + """
-                QTableWidget {
-                    gridline-color: #3498db33;
-                    border: none;
-                }
-                QTableWidget::item {
-                    padding: 8px;
-                    border-bottom: 1px solid #3498db22;
-                }
-                /* Style des boutons dans la table */
-                QPushButton {
-                    min-width: 130px;
-                    max-width: 130px;
-                    min-height: 35px;
-                    max-height: 35px;
-                    font-size: 12px;
-                    font-weight: bold;
-                    margin: 5px;
-                }
-                /* Style des combobox dans la table */
-                QComboBox {
-                    min-width: 160px;
-                    max-width: 160px;
-                    min-height: 35px;
-                    max-height: 35px;
-                    padding-left: 10px;
-                    margin: 5px;
-                }
-                /* Style de la flèche du combobox */
-                QComboBox::drop-down {
-                    border: none;
-                    width: 30px;
-                }
-                QComboBox::down-arrow {
-                    width: 15px;
-                    height: 15px;
-                }
-                /* Style pour le header */
-                QHeaderView::section {
-                    padding: 10px;
-                    background-color: #2c3e50;
-                    color: #3498db;
-                    font-weight: bold;
-                    border: none;
-                    border-right: 1px solid #3498db33;
-                }
-            """)
+            self.table.setShowGrid(False)
+            self.table.verticalHeader().hide()
+            self.table.setEditTriggers(QTableWidget.NoEditTriggers)
             
             # Remplir la table
             self.populate_table()
@@ -1411,24 +1061,9 @@ class SupervisionWidget(QWidget):
             # Barre de statut et boutons
             bottom_layout = QHBoxLayout()
             
-            # Status à gauche
-            status_label = QLabel("Double-cliquez sur une ligne pour plus de détails")
-            status_label.setStyleSheet("color: #7f8c8d; font-size: 11px;")
-            bottom_layout.addWidget(status_label)
-            
             # Bouton fermer à droite
             bottom_layout.addStretch()
             close_all_btn = QPushButton("Fermer")
-            close_all_btn.setStyleSheet("""
-                QPushButton {
-                    background-color: #95a5a6;
-                    min-width: 100px;
-                    min-height: 30px;
-                }
-                QPushButton:hover {
-                    background-color: #7f8c8d;
-                }
-            """)
             close_all_btn.clicked.connect(self.reject)
             bottom_layout.addWidget(close_all_btn)
             
@@ -1451,7 +1086,8 @@ class SupervisionWidget(QWidget):
                 ip_layout.setContentsMargins(5, 0, 5, 0)
                 ip_layout.setSpacing(5)
                 
-                status_label = QLabel("🟢")
+                status_label = QLabel("●")
+                status_label.setProperty("state", "ok")
                 ip_label = QLabel(ip)
                 ip_layout.addWidget(status_label)
                 ip_layout.addWidget(ip_label)
@@ -1469,7 +1105,7 @@ class SupervisionWidget(QWidget):
                     type_combo.setItemIcon(i, QIcon(icon_path))
                 
                 # Bouton d'ajout
-                add_btn = QPushButton("➕ Ajouter")
+                add_btn = QPushButton("Ajouter")
                 add_btn.setProperty("row", row)
                 add_btn.clicked.connect(lambda checked, r=row: self.add_device(r))
                 
@@ -1502,17 +1138,8 @@ class SupervisionWidget(QWidget):
             # Désactiver le bouton après l'ajout et changer son texte
             add_btn = self.table.cellWidget(row, 3)
             add_btn.setEnabled(False)
-            add_btn.setText("✓ Ajouté")
-            add_btn.setStyleSheet("""
-                QPushButton {
-                    background-color: #27ae60;
-                    color: white;
-                    min-width: 100px;
-                    max-width: 100px;
-                    min-height: 30px;
-                }
-            """)
-        
+            add_btn.setText("Ajouté")
+
         def setup_animations(self):
             self.opacity_animation = QPropertyAnimation(self, b"windowOpacity")
             self.opacity_animation.setDuration(150)
@@ -1612,7 +1239,7 @@ class SupervisionWidget(QWidget):
     def on_scan_finished(self):
         """Callback for scan completion"""
         try:
-            self.progress_bar.setValue(100)
+            self.progress_bar.setValue(0)
             self.progress_bar.setFormat("Scan terminé")
             self.cancel_scan_button.setVisible(False)
             self.scan_button.setEnabled(True)

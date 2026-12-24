@@ -147,7 +147,7 @@ class SupervisionTest(unittest.TestCase):
         self.assertTrue(dialog.table.cellWidget(1, 3).isEnabled())
         self.critical.assert_called_once()
         dialog.add_device(1)
-        self.assertEqual(dialog.table.cellWidget(1, 3).text(), "✓ Ajouté")
+        self.assertEqual(dialog.table.cellWidget(1, 3).text(), "Ajouté")
 
     def test_07_noms_distincts_sans_dns(self):
         for ip in ("10.0.0.1", "10.0.1.1"):

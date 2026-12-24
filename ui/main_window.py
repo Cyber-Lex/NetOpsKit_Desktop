@@ -1,6 +1,6 @@
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QFrame, QSizePolicy, 
                            QDesktopWidget, QApplication, QMessageBox)
-from PyQt5.QtCore import Qt, QPoint, QSettings, QPropertyAnimation, QEasingCurve, QTimer
+from PyQt5.QtCore import QEvent, Qt, QPoint, QSettings, QPropertyAnimation, QEasingCurve, QTimer
 from ui.custom_titlebar import CustomTitleBar
 from ui.modern_dialogs import ModernMessageBox
 from ui_main import ConfigGeneratorWindow
@@ -62,7 +62,7 @@ class MainWindow(QWidget):
         # Configuration de base de la fenêtre
         self.setWindowFlag(Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)  # Permet les coins arrondis
-        self.setMinimumSize(800, 600)
+        self.setMinimumSize(960, 640)
         
         # Mise en page principale sans marge pour l'ombre
         main_layout = QVBoxLayout(self)
@@ -73,12 +73,6 @@ class MainWindow(QWidget):
         self.container = QFrame()
         self.container.setObjectName("mainContainer")
         self.container.setFrameShape(QFrame.NoFrame)
-        self.container.setStyleSheet(""" 
-            #mainContainer {
-                background-color: #2c3e50;
-                border-radius: 8px;
-            }
-        """)
         
         # Layout du conteneur
         container_layout = QVBoxLayout(self.container)
@@ -169,49 +163,11 @@ class MainWindow(QWidget):
         self.content.shutdown()
         QApplication.instance().quit()
             
-    def resizeEvent(self, event):
-        """Gère le redimensionnement de la fenêtre"""
-        super().resizeEvent(event)
-        
-        # Mise à jour des styles pour les coins arrondis quand maximisé
-        if self.isMaximized():
-            self.container.setStyleSheet(""" 
-                #mainContainer {
-                    background-color: #2c3e50;
-                    border-radius: 0px;
-                }
-            """)
-            self.title_bar.setStyleSheet(""" 
-                CustomTitleBar {
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                           stop:0 #1a2530, stop:1 #2c3e50);
-                    border-top-left-radius: 0px;
-                    border-top-right-radius: 0px;
-                    border-bottom: 1px solid #3498db;
-                }
-            """)
-        else:
-            self.container.setStyleSheet(""" 
-                #mainContainer {
-                    background-color: #2c3e50;
-                    border-radius: 8px;
-                }
-            """)
-            self.title_bar.setStyleSheet(""" 
-                CustomTitleBar {
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                           stop:0 #1a2530, stop:1 #2c3e50);
-                    border-top-left-radius: 8px;
-                    border-top-right-radius: 8px;
-                    border-bottom: 1px solid #3498db;
-                }
-            """)
-        
-        # Assurez-vous que le contenu s'adapte correctement après un court délai
-        QTimer.singleShot(10, self.update_content_geometry)
-    
-    def update_content_geometry(self):
-        """Mise à jour de la géométrie du contenu avec délai pour éviter les problèmes de timing"""
-        if hasattr(self, 'content') and hasattr(self, 'container') and hasattr(self, 'title_bar'):
-            content_height = max(0, self.container.height() - self.title_bar.height())
-            self.content.setGeometry(0, 0, self.container.width(), content_height)
+    def changeEvent(self, event):
+        """Pas de coins arrondis en plein écran"""
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            for widget in (self.container, self.title_bar):
+                widget.setProperty("maximized", self.isMaximized())
+                widget.style().unpolish(widget)
+                widget.style().polish(widget)

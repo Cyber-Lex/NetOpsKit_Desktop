@@ -1,34 +1,35 @@
 import platform
 from PyQt5.QtGui import QPalette, QColor, QFont
 
+from utils.file_utils import get_resource_path
+
+
 def apply_dark_theme(app):
-    """Applique un thème sombre moderne à l'application avec effets visuels améliorés"""
+    """Palette sombre et feuille de style de l'application"""
     app.setStyle("Fusion")
-    
-    # Police moderne - utilisez une police système standard
-    if platform.system() == "Windows":
-        font_family = "Segoe UI"
-    elif platform.system() == "Darwin":  # macOS
-        font_family = "SF Pro Text"
-    else:  # Linux et autres
-        font_family = "Sans-Serif"
-    
-    app_font = QFont(font_family, 10)
-    app.setFont(app_font)
-    
-    # Palette de couleurs sombre améliorée
+    if platform.system() == "Windows":  # Ailleurs, la police système convient déjà
+        app.setFont(QFont("Segoe UI", 10))
+
     palette = QPalette()
-    bg_color = QColor("#2c3e50")
-    text_color = QColor("#ecf0f1")
-    accent_color = QColor("#3498db")
-    
-    for role in [QPalette.Window, QPalette.Base, QPalette.AlternateBase]:
-        palette.setColor(role, bg_color)
-    
-    for role in [QPalette.WindowText, QPalette.Text, QPalette.ButtonText]:
-        palette.setColor(role, text_color)
-    
-    palette.setColor(QPalette.Highlight, accent_color)
-    palette.setColor(QPalette.HighlightedText, text_color)
-    
+    for color, roles in (
+        ("#18212b", (QPalette.Window, QPalette.Button, QPalette.AlternateBase)),
+        ("#131b23", (QPalette.Base,)),
+        ("#e6ecf1", (QPalette.WindowText, QPalette.Text, QPalette.ButtonText)),
+        ("#9fb0bf", (QPalette.PlaceholderText,)),
+        ("#2574b8", (QPalette.Highlight,)),
+        ("#ffffff", (QPalette.HighlightedText,)),
+    ):
+        for role in roles:
+            palette.setColor(role, QColor(color))
     app.setPalette(palette)
+
+    with open(get_resource_path("resources/style.qss"), encoding="utf-8") as f:
+        icons = get_resource_path("resources/icons").replace("\\", "/")
+        app.setStyleSheet(f.read().replace("url(icons/", f"url({icons}/"))
+
+
+def set_state(widget, state):
+    """Applique l'apparence d'un état : « ok », « error », « idle » ou « warning »"""
+    widget.setProperty("state", state)
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)

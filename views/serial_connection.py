@@ -6,7 +6,7 @@ from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLineEdit, QPushButton,
     QTextEdit, QMessageBox, QComboBox, QLabel, QProgressBar, QGroupBox, QFileDialog
 )
-from PyQt5.QtCore import QTimer, QThread, pyqtSignal, QEventLoop
+from PyQt5.QtCore import Qt, QTimer, QThread, pyqtSignal, QEventLoop
 from PyQt5.QtGui import QTextCursor
 
 from views.ssh_connection import CISCO_ERROR
@@ -114,10 +114,10 @@ class SerialConnection(QWidget):
         self.main_layout = QVBoxLayout(self)
         
         # Create the back button at the top
-        self.backToHomeButton = QPushButton("Retour")
+        self.backToHomeButton = QPushButton("‹  Accueil")
         self.backToHomeButton.setObjectName("backToHomeFromConsoleButton")
-        self.backToHomeButton.setMinimumHeight(40)
-        self.main_layout.addWidget(self.backToHomeButton)
+        self.backToHomeButton.setProperty("kind", "back")
+        self.main_layout.addWidget(self.backToHomeButton, 0, Qt.AlignLeft)
         
         # Connect back button to parent's show_home method if available
         if parent and hasattr(parent, 'show_home'):
@@ -231,14 +231,13 @@ class SerialConnection(QWidget):
         # Ajouter le bouton "Injecter la config"
         self.inject_config_button = QPushButton("Injecter la config")
         self.inject_config_button.setObjectName("injectConfigButton")
-        self.inject_config_button.setMinimumHeight(40)
         # Connect directly to inject_configuration instead of open_file_dialog
         self.inject_config_button.clicked.connect(self.inject_configuration)
-        main_layout.addWidget(self.inject_config_button)
+        action_layout.insertWidget(1, self.inject_config_button)
+        action_layout.addStretch()
         
         # Console status label
         self.status_label = QLabel("Statut : déconnecté")
-        self.status_label.setMinimumHeight(30)
         main_layout.addWidget(self.status_label)
         
         # Initialisation

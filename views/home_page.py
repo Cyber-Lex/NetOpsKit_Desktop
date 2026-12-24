@@ -20,8 +20,8 @@ class HomePage(QMainWindow):
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         main_layout = QVBoxLayout(central_widget)
-        main_layout.setContentsMargins(10, 10, 10, 10)
-        main_layout.setSpacing(10)
+        main_layout.setContentsMargins(12, 6, 12, 12)
+        main_layout.setSpacing(0)
         
         # Create stacked widget for different pages
         self.stackedWidget = QStackedWidget()
@@ -63,10 +63,8 @@ class HomePage(QMainWindow):
         logo_row = QHBoxLayout()
         logo_row.addStretch()
         self.logoLabel = QLabel()
-        self.logoLabel.setMinimumSize(250, 250)
         self.logoLabel.setMaximumSize(400, 400)
         self.logoLabel.setAlignment(Qt.AlignCenter)
-        self.logoLabel.setStyleSheet("background: transparent;")
         logo_row.addWidget(self.logoLabel)
         logo_row.addStretch()
         layout.addLayout(logo_row)
@@ -82,31 +80,31 @@ class HomePage(QMainWindow):
 
         # Boutons centrés horizontalement
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(32)
+        btn_row.setSpacing(16)
         btn_row.addStretch()
 
         # Générer Configuration (Couleur personnalisée, même police que les autres)
-        self.configGenerationButton = QPushButton("Générer Configuration")
+        self.configGenerationButton = QPushButton("  Générer une configuration")
         self.configGenerationButton.setObjectName("configGenerationButton")
-        self.configGenerationButton.setMinimumSize(180, 80)
+        self.configGenerationButton.setMinimumSize(230, 84)
         self.configGenerationButton.setCursor(Qt.PointingHandCursor)
-        self.configGenerationButton.setIconSize(QSize(48, 48))
+        self.configGenerationButton.setIconSize(QSize(40, 40))
         btn_row.addWidget(self.configGenerationButton)
 
         # Connexion SSH (Vert)
-        self.sshConnectionButton = QPushButton("Connexion SSH")
+        self.sshConnectionButton = QPushButton("  Connexion SSH")
         self.sshConnectionButton.setObjectName("sshConnectionButton")
-        self.sshConnectionButton.setMinimumSize(180, 80)
+        self.sshConnectionButton.setMinimumSize(230, 84)
         self.sshConnectionButton.setCursor(Qt.PointingHandCursor)
-        self.sshConnectionButton.setIconSize(QSize(48, 48))
+        self.sshConnectionButton.setIconSize(QSize(40, 40))
         btn_row.addWidget(self.sshConnectionButton)
 
         # Connexion Console (Orange)
-        self.consoleConnectionButton = QPushButton("Connexion Console")
+        self.consoleConnectionButton = QPushButton("  Connexion Console")
         self.consoleConnectionButton.setObjectName("consoleConnectionButton")
-        self.consoleConnectionButton.setMinimumSize(180, 80)
+        self.consoleConnectionButton.setMinimumSize(230, 84)
         self.consoleConnectionButton.setCursor(Qt.PointingHandCursor)
-        self.consoleConnectionButton.setIconSize(QSize(48, 48))
+        self.consoleConnectionButton.setIconSize(QSize(40, 40))
         btn_row.addWidget(self.consoleConnectionButton)
 
         btn_row.addStretch()
@@ -125,13 +123,12 @@ class HomePage(QMainWindow):
         
         # Création d'un layout principal pour toute la page
         main_layout = QVBoxLayout(page)
-        main_layout.setContentsMargins(10, 10, 10, 10)
+        main_layout.setContentsMargins(0, 0, 0, 0)
         
         # Création du bouton retour en haut de la page (comme dans ssh_connection)
-        self.backToHomeFromConfigButton = QPushButton("Retour")
+        self.backToHomeFromConfigButton = QPushButton("‹  Accueil")
         self.backToHomeFromConfigButton.setObjectName("backToHomeFromConfigButton")
-        self.backToHomeFromConfigButton.setMinimumHeight(40)
-        main_layout.addWidget(self.backToHomeFromConfigButton)
+        self.backToHomeFromConfigButton.setProperty("kind", "back")
         
         return page
     
@@ -178,7 +175,6 @@ class HomePage(QMainWindow):
             self.logoLabel.setPixmap(self._resource_cache[logo_path])
         else:
             self.logoLabel.setText("LOGO")
-            self.logoLabel.setStyleSheet("background-color: gray;")
         
         # Icons avec cache
         icon_files = {

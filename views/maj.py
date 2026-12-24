@@ -15,7 +15,6 @@ class ConfirmationDialog(QDialog):
         
         # Configuration de la taille et du style
         self.resize(400, 200)
-        self.setStyleSheet("QLabel { font-size: 12px; }")
         
         # Layout principal
         layout = QVBoxLayout(self)
@@ -511,7 +510,7 @@ class UpdateTab(QMainWindow):
         info_layout = QVBoxLayout()
         
         self.current_ios_label = QLabel("Version IOS actuelle: Non détectée")
-        self.current_ios_label.setStyleSheet("font-weight: bold; color: #3498db;")
+        self.current_ios_label.setProperty("role", "heading")
         info_layout.addWidget(self.current_ios_label)
         
         info_group.setLayout(info_layout)
@@ -529,6 +528,7 @@ class UpdateTab(QMainWindow):
         # Zone de log
         log_label = QLabel("Journal d'opérations:")
         self.log_text = QTextEdit()
+        self.log_text.setObjectName("logArea")
         self.log_text.setReadOnly(True)
         main_layout.addWidget(log_label)
         main_layout.addWidget(self.log_text)
@@ -536,19 +536,23 @@ class UpdateTab(QMainWindow):
         # Boutons d'action
         button_layout = QHBoxLayout()
         self.connect_button = QPushButton("Se connecter")
+        self.connect_button.setObjectName("connectButton")
         self.connect_button.clicked.connect(self.connect_to_device)
         
         self.update_button = QPushButton("Procéder à la mise à jour")
+        self.update_button.setProperty("kind", "primary")
         self.update_button.clicked.connect(self.start_update_process)
         self.update_button.setEnabled(False)
         
         self.stop_button = QPushButton("Arrêter")
+        self.stop_button.setProperty("kind", "danger")
         self.stop_button.clicked.connect(self.stop_process)
         self.stop_button.setEnabled(False)
         
         button_layout.addWidget(self.connect_button)
         button_layout.addWidget(self.update_button)
         button_layout.addWidget(self.stop_button)
+        button_layout.addStretch()
         main_layout.addLayout(button_layout)
         
         # Remplir avec des valeurs par défaut
