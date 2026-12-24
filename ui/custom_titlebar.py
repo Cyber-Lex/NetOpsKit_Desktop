@@ -1,5 +1,5 @@
-from PyQt5.QtWidgets import QWidget, QHBoxLayout, QLabel, QSpacerItem
-from PyQt5.QtCore import Qt, QPoint, QTime, QTimer
+from PyQt5.QtWidgets import QWidget, QHBoxLayout, QLabel
+from PyQt5.QtCore import Qt, QPoint
 from ui.custom_controls import WindowButton
 
 class CustomTitleBar(QWidget):
@@ -64,7 +64,6 @@ class CustomTitleBar(QWidget):
     # Cette méthode est maintenue pour compatibilité mais ne fait plus rien
     def set_license_info(self, text):
         """Cette méthode est conservée pour compatibilité mais ne fait plus rien"""
-        pass
         
     def create_title_button(self, button_type, callback, hover_color):
         """Crée un bouton pour la barre de titre avec QPainter"""

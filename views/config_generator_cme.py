@@ -1,14 +1,14 @@
 import os
 import json
+import re
 from datetime import datetime
 
 from PyQt5.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QFormLayout, QLineEdit, QPushButton,
-    QTextEdit, QMessageBox, QFileDialog, QComboBox, QLabel, QFrame, QTabWidget,
-    QHBoxLayout, QAction
+    QTextEdit, QMessageBox, QFileDialog, QComboBox, QLabel, QTabWidget, QHBoxLayout
 )
-from PyQt5.QtCore import QRegExp, Qt, QSettings, QDateTime
-from PyQt5.QtGui import QRegExpValidator, QIcon
+from PyQt5.QtCore import QRegExp
+from PyQt5.QtGui import QRegExpValidator
 import jinja2
 
 ##############################
@@ -21,6 +21,11 @@ class IPAddressValidator(QRegExpValidator):
                   r"(25[0-5]|2[0-4]\d|[0-1]?\d{1,2})\."\
                   r"(25[0-5]|2[0-4]\d|[0-1]?\d{1,2})$"
         super().__init__(QRegExp(pattern), parent)
+
+def cisco_mac(mac):
+    """AA:BB:CC:DD:EE:FF -> aabb.ccdd.eeff, le format attendu par « id mac »"""
+    digits = re.sub(r"[:.\-]", "", mac).lower()
+    return ".".join(digits[i:i + 4] for i in range(0, 12, 4)) if re.fullmatch(r"[0-9a-f]{12}", digits) else mac
 
 class MacAddressValidator(QRegExpValidator):
     def __init__(self, parent=None):
@@ -121,18 +126,12 @@ class CMEConfigData:
         for i in range(self.telephony["max_pool"]):
             pool = {
                 "pool_id": i + 1,
-                "id_mac": macs[i] if i < len(macs) else "",
+                "id_mac": cisco_mac(macs[i]) if i < len(macs) else "",
                 "type": self.firmware["phone_type"],
                 "dns": [dn_list[i]] if i < len(dn_list) else []
             }
             pool_list.append(pool)
         data["pools"] = pool_list
-        
-        # Sélectionne le bon fichier TAR selon le mode
-        if self.firmware["use_external_firmware"] and self.firmware["external_firmware_path"]:
-            data["selected_tar_file"] = os.path.basename(self.firmware["external_firmware_path"])
-        else:
-            data["selected_tar_file"] = os.path.basename(self.firmware["selected_tar_file"]) if self.firmware["selected_tar_file"] else ""
         
         return data
     
@@ -189,7 +188,7 @@ ip dhcp pool {{ dhcp.dhcp_pool_name }}
 voice service voip
   allow-connections sip to sip
   sip
-    bind all source-interface {{ loopback_interface }}
+    bind all source-interface Loopback10
     registrar server expires max 600 min 60
     rtp-port range 16384 16390
 
@@ -221,9 +220,9 @@ voice register pool {{ pool.pool_id }}
 {% endfor %}
 
 voice translation-rule 1
-  rule 1 /^2(....\)/ /{{ translation_value }}\\1/
+  rule 1 /^2\\(....\\)/ /{{ translation_value }}\\1/
 voice translation-rule 2
-  rule 1 /^{{ translation_value }}\(....\)/ /2\\1/
+  rule 1 /^{{ translation_value }}\\(....\\)/ /2\\1/
 voice translation-profile SORTANT
   translate calling 1
 voice translation-profile ENTRANT

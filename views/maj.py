@@ -4,8 +4,7 @@ import paramiko
 import re
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
                             QLabel, QPushButton, QLineEdit, QProgressBar, QTextEdit, 
-                            QFileDialog, QComboBox, QMessageBox, QGroupBox, QDialog,
-                            QDialogButtonBox)
+                            QFileDialog, QMessageBox, QGroupBox, QDialog, QDialogButtonBox)
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, pyqtSlot, QObject
 
 class ConfirmationDialog(QDialog):
@@ -130,9 +129,10 @@ class IOSUpdateWorker(QThread):
             
             # Lancement du transfert avec suivi de progression
             self.signals.update_log.emit(f"[{self.remote_ip}] Commande: {tftp_cmd}")
-            self.monitor_tftp_transfer(tftp_cmd)
-            
-            if self.stopped:
+            # Sans image complète, changer le boot puis redémarrer rendrait l'équipement inutilisable
+            if not self.monitor_tftp_transfer(tftp_cmd):
+                if self.stopped:
+                    self.signals.error.emit("Mise à jour interrompue. La configuration de démarrage n'a pas été modifiée.")
                 return
                 
             # Configuration du système pour utiliser le nouvel IOS
@@ -271,8 +271,7 @@ class IOSUpdateWorker(QThread):
         try:
             # Exécuter la commande dir pour vérifier l'espace
             dir_cmd = f"dir {self.flash_location}"
-            self.send_command_and_log(dir_cmd, delay=2)
-            dir_output = self.read_output()
+            dir_output = self.send_command_and_log(dir_cmd, delay=2)
             
             # Rechercher les informations sur l'espace disponible
             available_bytes_match = re.search(r"(\d+) bytes free", dir_output)
@@ -282,8 +281,9 @@ class IOSUpdateWorker(QThread):
                 estimated_ios_size = 50 * 1024 * 1024  # 50 Mo par défaut
                 
                 if available_bytes < estimated_ios_size:
-                    self.signals.error.emit(f"Espace insuffisant sur {self.flash_location}: {available_bytes/1024/1024:.1f} Mo disponibles, besoin d'environ 50 Mo")
-                    return False
+                    # Simple estimation : l'image peut être plus petite, et une copie incomplète arrête tout sans risque
+                    self.signals.update_log.emit(f"[{self.remote_ip}] ATTENTION : {available_bytes/1024/1024:.1f} Mo disponibles sur {self.flash_location}, moins que les 50 Mo d'une image courante")
+                    return True
                 else:
                     self.signals.update_log.emit(f"[{self.remote_ip}] Espace suffisant sur {self.flash_location}: {available_bytes/1024/1024:.1f} Mo disponibles")
                     return True
@@ -295,7 +295,7 @@ class IOSUpdateWorker(QThread):
             return False
     
     def monitor_tftp_transfer(self, tftp_cmd):
-        """Surveille le transfert TFTP et met à jour la progression"""
+        """Surveille le transfert TFTP ; renvoie True seulement si la copie est terminée"""
         try:
             # Initialiser la progression au début du transfert
             self.signals.progress.emit(40)
@@ -338,9 +338,13 @@ class IOSUpdateWorker(QThread):
             self.signals.update_log.emit(f"[{self.remote_ip}] Téléchargement en cours. Ce processus peut prendre plusieurs minutes...")
             self.signals.progress.emit(45)
             
+            # Un message peut être coupé entre deux lectures : on cherche dans la fin du flux
+            tail = ""
             while not transfer_complete and not self.stopped:
-                if self.shell.recv_ready():
-                    output = self.shell.recv(4096).decode('utf-8', errors='ignore')
+                if prompt or self.shell.recv_ready():
+                    output = prompt or self.shell.recv(4096).decode('utf-8', errors='ignore')
+                    prompt = ""
+                    tail = (tail + output)[-2000:]
                     
                     # Ne pas spammer le log, afficher seulement des mises à jour significatives
                     if "!" in output or "bytes copied" in output or "Error" in output:
@@ -362,15 +366,15 @@ class IOSUpdateWorker(QThread):
                             last_message_time = current_time
                     
                     # Vérifier si le transfert est terminé
-                    if "bytes copied" in output and ("sec" in output or "OK" in output):
+                    if "bytes copied" in tail:
                         transfer_complete = True
                         self.signals.update_log.emit(f"[{self.remote_ip}] Transfert TFTP terminé avec succès")
                         self.signals.progress.emit(80)
                     
                     # Vérifier les erreurs
-                    if "Error" in output or "failed" in output.lower() or "timed out" in output.lower():
+                    elif "Error" in tail or "failed" in tail.lower() or "timed out" in tail.lower():
                         self.signals.error.emit(f"Erreur durant le transfert TFTP: {output}")
-                        return
+                        return False
                 
                 time.sleep(0.5)
                 
@@ -384,9 +388,12 @@ class IOSUpdateWorker(QThread):
                 # Timeout de sécurité (30 minutes)
                 if time.time() - start_time > 1800:
                     self.signals.error.emit("Timeout: Le transfert TFTP a pris trop de temps (30 minutes)")
-                    return
+                    return False
+            return transfer_complete
         except Exception as e:
-            self.signals.error.emit(f"Erreur durant le transfert TFTP: {str(e)}")
+            if not self.stopped:
+                self.signals.error.emit(f"Erreur durant le transfert TFTP: {str(e)}")
+            return False
     
     def send_command_and_log(self, command, delay=0.5, expect_response=True):
         """Envoie une commande, attend et retourne la réponse"""
@@ -416,46 +423,6 @@ class IOSUpdateWorker(QThread):
                 output += self.shell.recv(4096).decode('utf-8', errors='ignore')
                 time.sleep(0.1)
         return output
-
-
-class CiscoDeviceConnector:
-    """Classe utilitaire pour la connexion aux équipements Cisco"""
-    
-    @staticmethod
-    def connect(ip, username, password, enable_password=None, timeout=10):
-        """Établit une connexion SSH et retourne le client et le shell"""
-        ssh_client = paramiko.SSHClient()
-        ssh_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        
-        try:
-            ssh_client.connect(ip, username=username, password=password, timeout=timeout)
-            shell = ssh_client.invoke_shell()
-            shell.settimeout(timeout)
-            
-            # Attendre l'invite
-            time.sleep(2)
-            output = ""
-            if shell.recv_ready():
-                output = shell.recv(9999).decode('utf-8', errors='ignore')
-            
-            # Si un mot de passe enable est fourni, passer en mode privilégié
-            if enable_password:
-                shell.send("enable\n")
-                time.sleep(1)
-                if shell.recv_ready():
-                    resp = shell.recv(9999).decode('utf-8', errors='ignore')
-                    if "password" in resp.lower():
-                        shell.send(f"{enable_password}\n")
-                        time.sleep(1)
-                        if shell.recv_ready():
-                            shell.recv(9999)  # Vider le buffer
-            
-            return ssh_client, shell
-            
-        except Exception as e:
-            if ssh_client:
-                ssh_client.close()
-            raise ConnectionError(f"Erreur de connexion SSH à {ip}: {str(e)}")
 
 
 class UpdateTab(QMainWindow):

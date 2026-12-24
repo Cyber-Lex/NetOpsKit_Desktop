@@ -1,14 +1,13 @@
-import sys
 import time
 import serial
 from serial.tools import list_ports
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit, QPushButton,
-    QTextEdit, QMessageBox, QFileDialog, QLabel, QFrame, QApplication, QGraphicsDropShadowEffect,
-    QTabWidget, QComboBox, QCheckBox, QGroupBox, QSpinBox
+    QTextEdit, QMessageBox, QFileDialog, QApplication, QGraphicsDropShadowEffect, QComboBox, QCheckBox,
+    QGroupBox
 )
-from PyQt5.QtCore import Qt, QPropertyAnimation, QEasingCurve, QSettings, QThread, pyqtSignal
-from PyQt5.QtGui import QColor, QFont
+from PyQt5.QtCore import QSettings, QThread, pyqtSignal
+from PyQt5.QtGui import QColor
 
 # INTERFACE_MAP corrigé et commenté avec les numéros de ports physiques
 INTERFACE_MAP = {
@@ -110,7 +109,8 @@ class SerialWorker(QThread):
                 if not self.running:
                     break
                     
-                self.status_update.emit(f"Envoi: {cmd}")
+                shown = "CONFIG PASSWD=********" if cmd.startswith("CONFIG PASSWD=") else cmd
+                self.status_update.emit(f"Envoi: {shown}")
                 self.serial_conn.write((cmd + "\r\n").encode())
                 time.sleep(self.delay)
                 
@@ -119,7 +119,7 @@ class SerialWorker(QThread):
                     response = self.serial_conn.read(self.serial_conn.in_waiting)
                     self.status_update.emit(f"Réponse: {response.decode('utf-8', errors='ignore')}")
             
-            self.command_complete.emit(True)
+            self.command_complete.emit(self.running)
             
         except Exception as e:
             self.status_update.emit(f"Erreur: {str(e)}")
@@ -395,8 +395,12 @@ class StormshieldConfigWidget(QWidget):
                                                f"{self.hostname_edit.text()}_config.txt",
                                                "Fichiers texte (*.txt)")
         if filename:
-            with open(filename, 'w') as f:
-                f.write(config_text)
+            try:
+                with open(filename, 'w', encoding='utf-8') as f:
+                    f.write(config_text)
+            except OSError as e:
+                QMessageBox.critical(self, "Erreur", f"Impossible d'enregistrer : {e}")
+                return
             self.update_console(f"Configuration sauvegardée dans {filename}")
             QMessageBox.information(self, "Sauvegarde", f"Configuration sauvegardée dans {filename}")
 

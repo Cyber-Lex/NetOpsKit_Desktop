@@ -41,7 +41,6 @@ def compile_executable(encryption_key, input_file):
             f'--name=NetOpsKit',
             # L'option --key a été supprimée dans PyInstaller v6.0+
             '--add-data', 'resources;resources',  # Notez le point-virgule pour Windows
-            '--hidden-import=psutil',
             '--hidden-import=winreg',
             '--hidden-import=cryptography',
             '--hidden-import=hashlib',

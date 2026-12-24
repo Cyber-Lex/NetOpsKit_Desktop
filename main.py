@@ -1,6 +1,5 @@
 import sys
 import os
-import platform
 from PyQt5.QtWidgets import QApplication, QMessageBox
 from PyQt5.QtCore import Qt
 from utils.file_utils import get_resource_path
@@ -11,9 +10,10 @@ from ui.main_window import MainWindow
 def main():
     try:
         # Initialiser l'application
+        # Sans effet si définis après la création de l'application
+        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
+        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
         app = QApplication(sys.argv)
-        app.setAttribute(Qt.AA_EnableHighDpiScaling)
-        app.setAttribute(Qt.AA_UseHighDpiPixmaps)
         
         app.setApplicationName("NetOpsKit")
         app.setOrganizationName("Varez Network")

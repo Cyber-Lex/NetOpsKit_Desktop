@@ -1,6 +1,5 @@
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, 
-                           QPushButton, QMessageBox, QFrame, QSpacerItem,
-                           QGraphicsDropShadowEffect)
+                           QPushButton, QMessageBox, QFrame, QGraphicsDropShadowEffect)
 from PyQt5.QtGui import QColor
 from PyQt5.QtCore import Qt, QPropertyAnimation, QEasingCurve, QPoint
 
@@ -88,7 +87,7 @@ class ModernMessageBox(QDialog):
         
         # Icône
         icon_label = QLabel(icon_text)
-        icon_label.setStyleSheet(f"""
+        icon_label.setStyleSheet("""
             font-size: 24px;
             margin-right: 10px;
         """)
@@ -247,34 +246,35 @@ class ModernMessageBox(QDialog):
             event.accept()
     
     @classmethod
-    def information(cls, parent, title, text):
+    def information(cls, parent, title, text, *_):
         """Affiche une boîte d'information et retourne le résultat"""
         dialog = cls(parent, title, text, cls.INFO)
         dialog.exec_()
         return dialog.result_value
     
     @classmethod
-    def warning(cls, parent, title, text):
+    def warning(cls, parent, title, text, *_):
         """Affiche une boîte d'avertissement et retourne le résultat"""
         dialog = cls(parent, title, text, cls.WARNING)
         dialog.exec_()
         return dialog.result_value
     
     @classmethod
-    def critical(cls, parent, title, text):
+    def critical(cls, parent, title, text, *_):
         """Affiche une boîte d'erreur critique et retourne le résultat"""
         dialog = cls(parent, title, text, cls.CRITICAL)
         dialog.exec_()
         return dialog.result_value
     
     @classmethod
-    def question(cls, parent, title, text):
+    def question(cls, parent, title, text, *_):
         """Affiche une boîte de question et retourne le résultat
         
         Args:
             parent: Widget parent
             title: Titre de la boîte de dialogue
             text: Texte de la question
+            _: boutons passés par les appelants de QMessageBox.question, toujours Oui/Non ici
             
         Returns:
             QMessageBox.Yes ou QMessageBox.No

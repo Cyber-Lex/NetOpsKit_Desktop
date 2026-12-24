@@ -4,7 +4,6 @@ scp
 schedule
 jinja2
 pyserial
-psutil
 cryptography
 pyarmor
 pyinstaller

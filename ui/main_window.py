@@ -1,9 +1,6 @@
-import datetime
-from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, 
-                           QSizePolicy, QDesktopWidget, QApplication,
-                           QMessageBox)
-from PyQt5.QtGui import QPainter, QColor
-from PyQt5.QtCore import Qt, QPoint, QSettings, QPropertyAnimation, QEasingCurve, QTime, QTimer
+from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QFrame, QSizePolicy, 
+                           QDesktopWidget, QApplication, QMessageBox)
+from PyQt5.QtCore import Qt, QPoint, QSettings, QPropertyAnimation, QEasingCurve, QTimer
 from ui.custom_titlebar import CustomTitleBar
 from ui.modern_dialogs import ModernMessageBox
 from ui_main import ConfigGeneratorWindow
@@ -110,11 +107,9 @@ class MainWindow(QWidget):
 
     def update_status(self, message=None):
         """Méthode conservée pour compatibilité"""
-        pass
         
     def show_welcome_message(self):
         """Affiche un message de bienvenue moderne"""
-        pass
         
     def load_settings(self):
         """Charge les paramètres enregistrés"""
@@ -171,6 +166,7 @@ class MainWindow(QWidget):
         # Suppression de la gestion de la licence
         # self.security_manager.cleanup()  # Cette ligne n'est plus nécessaire
         self.save_settings()
+        self.content.shutdown()
         QApplication.instance().quit()
             
     def resizeEvent(self, event):

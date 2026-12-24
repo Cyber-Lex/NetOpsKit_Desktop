@@ -1,65 +1,34 @@
 import os
 import sys
-import platform
+import re
 import ipaddress
-import subprocess
 import logging
-import socket
-import netifaces
-import threading
-import queue
-import time
-import json
 import pickle
-import math
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import deque
 from datetime import datetime
-from typing import Dict, List, Tuple 
-from pathlib import Path
 
 # Imports pour PyQt5
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton,
     QGraphicsView, QGraphicsScene, QMenu, QMessageBox, QComboBox,
-    QGraphicsObject, QInputDialog, QFileDialog, QGraphicsLineItem, QGraphicsTextItem, 
-    QGraphicsDropShadowEffect, QToolBar, QAction, QLabel, QProgressBar, QTableWidget, QTableWidgetItem,
-    QHeaderView, QColorDialog, QGroupBox, QFormLayout, QDialog, QCheckBox, QTextEdit,
-    QFrame, QStyle, QApplication
+    QGraphicsObject, QInputDialog, QGraphicsLineItem, QGraphicsDropShadowEffect, QLabel, 
+    QProgressBar, QTableWidget, QTableWidgetItem, QHeaderView, QGroupBox, QFormLayout, QDialog,
+    QTextEdit, QFrame
 )
 from PyQt5.QtGui import (
     QBrush, QPen, QColor, QFont, QPainter, QPixmap, QLinearGradient,
     QIcon, QCursor
 )
 from PyQt5.QtCore import (
-    QTimer, QRectF, Qt, pyqtSignal, QObject, QRunnable, QThreadPool, QLineF,
-    QPropertyAnimation, QPointF, QVariantAnimation, QEasingCurve, QEvent, QPoint
+    QTimer, QRectF, Qt, pyqtSignal, QThreadPool, QLineF, QPropertyAnimation, QVariantAnimation,
+    QEasingCurve, QPoint
 )
 from PyQt5.QtWidgets import QGraphicsItem
 
 ##############################################
 # Import des workers optimisés
 ##############################################
-try:
-    from worker.supervision_worker import (
-        ping, PingWorker, PingWorkerSignals, 
-        NetworkDiscoveryWorker, NetworkDiscoveryWorkerSignals,
-        ScanNetworkWorker, ScanNetworkWorkerSignals
-    )
-except ImportError:
-    # Fallback si le fichier worker n'existe pas
-    def ping(ip, timeout=2):
-        try:
-            start_time = time.perf_counter()
-            if platform.system().lower() == "windows":
-                result = subprocess.run(["ping", "-n", "1", "-w", str(int(timeout * 1000)), ip],
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout + 1)
-            else:
-                result = subprocess.run(["ping", "-c", "1", "-W", str(timeout), ip],
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout + 1)
-            latency = (time.perf_counter() - start_time) * 1000
-            return (result.returncode == 0), latency
-        except Exception as e:
-            return False, 0
+from worker.supervision_worker import PingWorker, ScanNetworkWorker
 
 ##############################################
 # Classe personnalisée pour le QComboBox
@@ -81,6 +50,7 @@ class CustomComboBox(QComboBox):
 def setup_logger():
     logger = logging.getLogger("SupervisionApp")
     logger.setLevel(logging.INFO)
+    logger.propagate = False  # Sinon chaque ligne sort deux fois dans la console
     formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
     
     # Handler console
@@ -115,69 +85,12 @@ def validate_ip(ip):
 def validate_name(name):
     return name.strip() != "" and all(c.isalnum() or c in ("-", "_", " ", ".") for c in name)
 
-def get_local_ip_ranges():
-    ip_ranges = []
-    try:
-        for interface in netifaces.interfaces():
-            addrs = netifaces.ifaddresses(interface)
-            if netifaces.AF_INET in addrs:
-                for addr in addrs[netifaces.AF_INET]:
-                    if 'addr' in addr and 'netmask' in addr:
-                        ip = addr['addr']
-                        mask = addr['netmask']
-                        try:
-                            network = ipaddress.IPv4Network(f"{ip}/{mask}", strict=False)
-                            ip_ranges.append(str(network))
-                        except Exception as e:
-                            logger.error(f"Erreur création réseau CIDR: {e}")
-    except Exception as e:
-        logger.error(f"Erreur récupération interfaces: {e}")
-    return ip_ranges
-
-##############################################
-# Gestion du cache pour les pings
-##############################################
-class PingCacheManager:
-    def __init__(self, cache_ttl=60):
-        self.cache = {}
-        self.cache_ttl = cache_ttl
-
-    def get(self, ip):
-        if ip in self.cache:
-            timestamp, result = self.cache[ip]
-            if (time.time() - timestamp) < self.cache_ttl:
-                return result
-        return None
-
-    def set(self, ip, result):
-        self.cache[ip] = (time.time(), result)
-
-##############################################
-# Workers locaux (fallback)
-##############################################
-class PingWorkerSignals(QObject):
-    finished = pyqtSignal(object, bool, float)
-
-class PingWorker(QRunnable):
-    def __init__(self, equipment_item, supervision_widget, timeout=1):
-        super().__init__()
-        self.equipment_item = equipment_item
-        self.supervision_widget = supervision_widget
-        self.timeout = timeout
-        self.signals = PingWorkerSignals()
-
-    def run(self):
-        try:
-            cached = self.supervision_widget.ping_cache.get(self.equipment_item.ip)
-            if cached is not None:
-                self.signals.finished.emit(self.equipment_item, cached[0], cached[1])
-                return
-            status, latency = ping(self.equipment_item.ip, self.timeout)
-            self.supervision_widget.ping_cache.set(self.equipment_item.ip, (status, latency))
-            self.signals.finished.emit(self.equipment_item, status, latency)
-        except Exception as e:
-            logger.error(f"Erreur dans PingWorker: {e}")
-            self.signals.finished.emit(self.equipment_item, False, 0)
+class MapUnpickler(pickle.Unpickler):
+    """Carte = données simples : refuser tout objet, un .netmap piégé exécuterait du code"""
+    def find_class(self, module, name):
+        if name == "_unpickle_enum":  # line_style des cartes déjà enregistrées, inutilisé
+            return lambda *_: None
+        raise pickle.UnpicklingError(f"objet interdit dans une carte : {module}.{name}")
 
 ##############################################
 # StatusBlockEnhanced
@@ -316,7 +229,7 @@ class ConnectionLine(QGraphicsLineItem):
             'end_item_id': self.end_item.id,
             'line_width': self.line_width,
             'line_color': self.line_color.name(),
-            'line_style': self.line_style,
+            'line_style': int(self.line_style),
             'is_active': self.is_active
         }
 
@@ -368,8 +281,7 @@ class EquipmentItem(QGraphicsObject):
         self.width = width
         self.height = height
         self.reachable = False
-        self.ping_history = []
-        self.ping_latency = []
+        self.ping_history = deque(maxlen=1000)
         self.critical = False
         self.warning = False
         self.notes = ""
@@ -380,7 +292,7 @@ class EquipmentItem(QGraphicsObject):
         self.custom_color = None
         self.icon_path = icon_path
         self.id = eq_id if eq_id is not None else f"{id(self)}"
-        self.setFlags(self.ItemIsMovable | self.ItemIsSelectable | self.ItemSendsScenePositionChanges)
+        self.setFlags(self.ItemIsMovable | self.ItemIsSelectable | self.ItemSendsGeometryChanges)
         self.setCacheMode(QGraphicsItem.DeviceCoordinateCache)
         
         # Chargement sécurisé de l'icône
@@ -507,9 +419,12 @@ class EquipmentItem(QGraphicsObject):
         painter.setPen(status_color)
         painter.drawText(status_rect, Qt.AlignCenter, f"{status_icon} {status_text}")
 
-    def update_status(self, reachable):
+    def update_status(self, reachable, latency=0):
+        changed = reachable != self.reachable or not self.ping_history
         self.reachable = reachable
-        self.ping_history.append((datetime.now(), reachable))
+        self.ping_history.append((datetime.now(), reachable, latency))
+        if not changed:
+            return
         self.last_state_change = datetime.now()
         
         # Animation
@@ -536,6 +451,17 @@ class EquipmentItem(QGraphicsObject):
             event.accept()
         else:
             super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        # Au relâchement seulement : itemChange est appelé à chaque pixel parcouru
+        self.supervision_widget().auto_save()
+
+    def mouseDoubleClickEvent(self, event):
+        self.doubleClicked.emit(self)
+
+    def supervision_widget(self):
+        return self.scene().views()[0].parent()
 
     def contextMenuEvent(self, event):
         """Menu contextuel sécurisé - sans ping ni changement de couleur"""
@@ -619,16 +545,13 @@ class EquipmentItem(QGraphicsObject):
             table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
             
             table.setRowCount(len(self.ping_history))
-            for i, (timestamp, status) in enumerate(self.ping_history):
+            for i, (timestamp, status, latency) in enumerate(self.ping_history):
                 table.setItem(i, 0, QTableWidgetItem(timestamp.strftime("%H:%M:%S")))
                 status_item = QTableWidgetItem("En ligne" if status else "Hors ligne")
                 status_item.setForeground(QBrush(QColor("#2ecc71" if status else "#e74c3c")))
                 table.setItem(i, 1, status_item)
                 
-                latency = ""
-                if i < len(self.ping_latency) and status:
-                    latency = f"{self.ping_latency[i]:.2f}"
-                table.setItem(i, 2, QTableWidgetItem(latency))
+                table.setItem(i, 2, QTableWidgetItem(f"{latency:.2f}" if status else ""))
             
             layout.addWidget(table)
             
@@ -655,12 +578,7 @@ class EquipmentItem(QGraphicsObject):
 
     def change_icon_from_menu_safe(self):
         try:
-            scene_views = self.scene().views()
-            if scene_views:
-                view = scene_views[0]
-                supervision_widget = view.parent()
-                if hasattr(supervision_widget, 'change_equipment_icon'):
-                    supervision_widget.change_equipment_icon(self)
+            self.supervision_widget().change_equipment_icon(self)
         except Exception as e:
             logger.error(f"Erreur changement icône: {e}")
             QMessageBox.warning(None, "Erreur", f"Impossible de changer l'icône: {str(e)}")
@@ -752,17 +670,9 @@ class EquipmentItem(QGraphicsObject):
             logger.error(f"Erreur suppression simple: {e}")
 
     def itemChange(self, change, value):
-        # Détecter le déplacement de l'équipement
-        if change == QGraphicsItem.ItemPositionHasChanged:
-            # Sauvegarder la carte après déplacement
-            scene = self.scene()
-            if scene:
-                # On cherche le widget parent (SupervisionWidget)
-                views = scene.views()
-                if views:
-                    supervision_widget = views[0].parent()
-                    if hasattr(supervision_widget, "auto_save"):
-                        supervision_widget.auto_save()
+        # Les liens suivent l'équipement déplacé
+        if change == QGraphicsItem.ItemPositionHasChanged and self.scene():
+            self.supervision_widget().update_connections()
         return super().itemChange(change, value)
 
 ##############################################
@@ -776,7 +686,6 @@ class SupervisionWidget(QWidget):
         self.connection_start_item = None
         self.threadpool = QThreadPool()
         self.threadpool.setMaxThreadCount(20)
-        self.ping_cache = PingCacheManager(cache_ttl=30)
         self.combo_box_active = False
         self.controls_expanded = False
         self.network_scan_worker = None
@@ -789,11 +698,7 @@ class SupervisionWidget(QWidget):
         """Configuration des timers"""
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self.refresh_status)
-        self.status_timer.start(5000)
-        
-        self.connection_timer = QTimer(self)
-        self.connection_timer.timeout.connect(self.update_connections)
-        self.connection_timer.start(200)
+        self.status_timer.start(30000)
 
     def setup_auto_save(self):
         """Configuration de la sauvegarde automatique"""
@@ -815,10 +720,10 @@ class SupervisionWidget(QWidget):
             
             # Charger la sauvegarde existante
             if os.path.exists(self.auto_save_path):
-                try:
-                    self.load_map(self.auto_save_path)
-                except Exception as e:
-                    logger.error(f"Erreur chargement sauvegarde: {e}")
+                if not self.load_map(self.auto_save_path):
+                    # Sinon la prochaine sauvegarde automatique écraserait la carte illisible
+                    os.replace(self.auto_save_path, self.auto_save_path + ".illisible")
+                    logger.error(f"Carte illisible conservée dans {self.auto_save_path}.illisible")
             
             # Configurer le timer de sauvegarde automatique
             self.auto_save_timer = QTimer(self)
@@ -1045,9 +950,6 @@ class SupervisionWidget(QWidget):
             self.scene.addItem(equipment)
             self.equipment_items[equipment.id] = equipment
             
-            # Connecter le signal de déplacement pour sauvegarder la position
-            equipment.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
-            
             # Reset des champs
             self.name_edit.clear()
             self.ip_edit.clear()
@@ -1066,7 +968,7 @@ class SupervisionWidget(QWidget):
     def ping_equipment(self, equipment):
         """Lance un ping pour un équipement"""
         try:
-            worker = PingWorker(equipment, self)
+            worker = PingWorker(equipment)
             worker.signals.finished.connect(self.on_ping_finished)
             self.threadpool.start(worker)
         except Exception as e:
@@ -1075,11 +977,7 @@ class SupervisionWidget(QWidget):
     def on_ping_finished(self, equipment, status, latency):
         """Callback après ping"""
         try:
-            equipment.update_status(status)
-            if status and latency:
-                equipment.ping_latency.append(latency)
-                if len(equipment.ping_latency) > 10:
-                    equipment.ping_latency.pop(0)
+            equipment.update_status(status, latency)
             self.update_status_text()
             self.update_connection_status(equipment)  # Mise à jour des connexions de cet équipement
         except Exception as e:
@@ -1269,21 +1167,11 @@ class SupervisionWidget(QWidget):
                 QMessageBox.warning(self, "Erreur", f"Réseau invalide : {subnet}\nExemples : 192.168.1.0/24 ou 192.168.1")
                 return
             
-            # Utiliser le worker du fichier externe si disponible
-            try:
-                from worker.supervision_worker import ScanNetworkWorker
-                self.network_scan_worker = ScanNetworkWorker(subnet)
-                self.discovered_devices = {}  # Dictionnaire pour stocker les appareils découverts
-                
-                # Connecter les signaux
-                self.network_scan_worker.signals.device_found.connect(self.on_device_discovered)
-                self.network_scan_worker.signals.progress.connect(self.on_scan_progress)
-                self.network_scan_worker.signals.finished.connect(self.on_scan_finished)
-                
-            except ImportError:
-                # Fallback local simplifié
-                QMessageBox.warning(self, "Erreur", "Module de scan non disponible")
-                return
+            self.network_scan_worker = ScanNetworkWorker(subnet)
+            self.discovered_devices = {}  # Dictionnaire pour stocker les appareils découverts
+            self.network_scan_worker.signals.device_found.connect(self.on_device_discovered)
+            self.network_scan_worker.signals.progress.connect(self.on_scan_progress)
+            self.network_scan_worker.signals.finished.connect(self.on_scan_finished)
             
             self.progress_bar.setValue(0)
             self.progress_bar.setFormat("Scan en cours...")
@@ -1570,7 +1458,6 @@ class SupervisionWidget(QWidget):
                 ip_layout.addStretch()
                 
                 # Nom d'hôte
-                hostname = hostname.split('|')[0]
                 hostname_item = QTableWidgetItem(hostname)
                 hostname_item.setToolTip(hostname)
                 
@@ -1657,188 +1544,7 @@ class SupervisionWidget(QWidget):
         """Affiche une fenêtre de dialogue avec les résultats du scan"""
         try:
             dialog = self.ModernScanResultsDialog(self, discovered_devices)
-            if not dialog:
-                raise ValueError("Failed to create dialog")
             dialog.finished.connect(lambda: self.on_scan_dialog_closed(dialog))
-            dialog.setStyleSheet("""
-                QDialog {
-                    background-color: #f0f0f0;
-                }
-                QTableWidget {
-                    background-color: #ffffff;
-                    border: 1px solid #ddd;
-                    border-radius: 5px;
-                    gridline-color: #f0f0f0;
-                }
-                QTableWidget::item {
-                    padding: 5px;
-                }
-                QHeaderView::section {
-                    background-color: #2c3e50;
-                    color: #ffffff;
-                    padding: 8px;
-                    border: none;
-                }
-                QPushButton {
-                    background-color: #3498db;
-                    color: #ffffff;
-                    border: none;
-                    padding: 8px 15px;
-                    border-radius: 4px;
-                }
-                QPushButton:hover {
-                    background-color: #2980b9;
-                }
-                QPushButton:pressed {
-                    background-color: #2472a4;
-                }
-                QComboBox {
-                    border: 1px solid #bdc3c7;
-                    border-radius: 3px;
-                    padding: 5px;
-                    background: #ffffff;
-                }
-                QComboBox::drop-down {
-                    border: none;
-                }
-                QComboBox::down-arrow {
-                    image: url(resources/map/default_icon.png);
-                    width: 12px;
-                    height: 12px;
-                }
-            """)
-            
-            layout = QVBoxLayout(dialog)
-            layout.setSpacing(10)
-            layout.setContentsMargins(15, 15, 15, 15)
-            
-            # Header with information
-            header_widget = QWidget()
-            header_layout = QHBoxLayout(header_widget)
-            header_layout.setContentsMargins(0, 0, 0, 10)
-            
-            info_label = QLabel(f"Discovered devices: {len(discovered_devices)}")
-            info_label.setStyleSheet("""
-                QLabel {
-                    color: #2c3e50;
-                    font-size: 14px;
-                    font-weight: bold;
-                }
-            """)
-            header_layout.addWidget(info_label)
-            layout.addWidget(header_widget)
-            
-            # Zone de recherche
-            search_widget = QWidget()
-            search_layout = QHBoxLayout(search_widget)
-            search_layout.setContentsMargins(0, 0, 0, 10)
-            
-            search_input = QLineEdit()
-            search_input.setPlaceholderText("Search...")
-            search_input.setStyleSheet("""
-                QLineEdit {
-                    padding: 8px;
-                    border: 1px solid #bdc3c7;
-                    border-radius: 4px;
-                    background: white;
-                }
-            """)
-            search_layout.addWidget(search_input)
-            layout.addWidget(search_widget)
-            
-            # Results table
-            table = QTableWidget()
-            table.setColumnCount(4)
-            table.setHorizontalHeaderLabels(["IP", "Name", "Type", "Action"])
-            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-            table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-            table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Fixed)
-            table.setColumnWidth(3, 120)
-            table.setAlternatingRowColors(True)
-            table.setShowGrid(True)
-            table.setStyleSheet("alternate-background-color: #f9f9f9;")
-            
-            # Remplir la table
-            table.setRowCount(len(discovered_devices))
-            for row, (ip, hostname) in enumerate(discovered_devices.items()):
-                # IP avec icône de statut
-                ip_widget = QWidget()
-                ip_layout = QHBoxLayout(ip_widget)
-                ip_layout.setContentsMargins(5, 0, 5, 0)
-                ip_layout.setSpacing(5)
-                
-                status_label = QLabel("🟢")  # Vert par défaut
-                ip_label = QLabel(ip)
-                ip_layout.addWidget(status_label)
-                ip_layout.addWidget(ip_label)
-                ip_layout.addStretch()
-                
-                # Nom d'hôte
-                hostname = hostname.split('|')[0]
-                hostname_item = QTableWidgetItem(hostname)
-                hostname_item.setToolTip(hostname)
-                
-                # Combobox pour le type avec icônes
-                type_combo = QComboBox()
-                type_combo.addItems(["PC", "Routeur", "Switch", "Switch L3", "Firewall", "Default"])
-                for i, device_type in enumerate(["PC", "Routeur", "Switch", "Switch L3", "Firewall", "Default"]):
-                    icon_path = self.get_icon_path(device_type)
-                    type_combo.setItemIcon(i, QIcon(icon_path))
-                
-                # Bouton d'ajout stylisé
-                add_btn = QPushButton("Ajouter à la carte")
-                add_btn.setIcon(QIcon("resources/map/default_icon.png"))
-                add_btn.setProperty("row", row)
-                add_btn.clicked.connect(lambda checked, r=row: self.add_selected_device(
-                    table.item(r, 0).text(),
-                    table.item(r, 1).text(),
-                    table.cellWidget(r, 2).currentText()
-                ))
-                
-                table.setCellWidget(row, 0, ip_widget)
-                table.setItem(row, 1, hostname_item)
-                table.setCellWidget(row, 2, type_combo)
-                table.setCellWidget(row, 3, add_btn)
-            
-            layout.addWidget(table)
-            
-            # Barre de statut
-            status_widget = QWidget()
-            status_layout = QHBoxLayout(status_widget)
-            status_layout.setContentsMargins(0, 10, 0, 0)
-            
-            status_label = QLabel("Double-click a row for more details")
-            status_label.setStyleSheet("color: #7f8c8d;")
-            status_layout.addWidget(status_label)
-            status_layout.addStretch()
-            
-            # Control buttons
-            close_btn = QPushButton("Close")
-            close_btn.setStyleSheet("""
-                QPushButton {
-                    background-color: #95a5a6;
-                }
-                QPushButton:hover {
-                    background-color: #7f8c8d;
-                }
-            """)
-            close_btn.clicked.connect(dialog.close)
-            status_layout.addWidget(close_btn)
-            
-            layout.addWidget(status_widget)
-            
-            # Connecter la recherche
-            def filter_table(text):
-                text = text.lower()
-                for row in range(table.rowCount()):
-                    ip = table.item(row, 0).text().lower()
-                    hostname = table.item(row, 1).text().lower()
-                    should_show = text in ip or text in hostname
-                    table.setRowHidden(row, not should_show)
-            
-            search_input.textChanged.connect(filter_table)
-            
             dialog.exec_()
             
         except Exception as e:
@@ -1955,18 +1661,11 @@ class SupervisionWidget(QWidget):
 
     def auto_save(self):
         """Sauvegarde automatique"""
-        try:
-            self.save_map(self.auto_save_path)
-            logger.debug("Sauvegarde automatique OK")
-        except Exception as e:
-            logger.error(f"Erreur sauvegarde auto: {e}")
+        self.save_map(self.auto_save_path)
     
     def save_map(self, file_path):
         """Sauvegarde la carte"""
         try:
-            # Créer le dossier parent s'il n'existe pas
-            os.makedirs(os.path.dirname(file_path), exist_ok=True)
-            
             save_data = {"equipment": {}, "connections": {}}
             
             # Sauvegarder les équipements avec leurs positions exactes
@@ -1987,8 +1686,11 @@ class SupervisionWidget(QWidget):
                 save_data["connections"][line_id] = line.get_save_data()
             
             os.makedirs(os.path.dirname(file_path), exist_ok=True)
-            with open(file_path, "wb") as f:
+            # Un arrêt pendant l'écriture ne doit pas détruire la carte précédente
+            temp_path = file_path + ".tmp"
+            with open(temp_path, "wb") as f:
                 pickle.dump(save_data, f)
+            os.replace(temp_path, file_path)
             
             return True
             
@@ -2003,7 +1705,7 @@ class SupervisionWidget(QWidget):
                 return False
 
             with open(file_path, "rb") as f:
-                save_data = pickle.load(f)
+                save_data = MapUnpickler(f).load()
 
             # Nettoyer la scène actuelle
             for eq in list(self.equipment_items.values()):
@@ -2017,9 +1719,11 @@ class SupervisionWidget(QWidget):
 
             # Charger les équipements
             for eq_id, data in save_data["equipment"].items():
-                eq = EquipmentItem(data["name"], data["ip"], data["icon_path"], eq_id=eq_id)
+                icon_path = data["icon_path"]
+                if not os.path.exists(icon_path):  # Application déplacée depuis la sauvegarde
+                    icon_path = self.get_icon_path(re.split(r"[\\/]", icon_path)[-1])
+                eq = EquipmentItem(data["name"], data["ip"], icon_path, eq_id=eq_id)
                 eq.setPos(data["pos_x"], data["pos_y"])  # Charger la position
-                eq.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)  # Assurer la détection du déplacement
                 eq.notes = data.get("notes", "")
                 if data.get("custom_color"):
                     eq.custom_color = QColor(data["custom_color"])
@@ -2084,12 +1788,3 @@ class SupervisionWidget(QWidget):
             
         except Exception as e:
             logger.error(f"Erreur gestion touches: {e}")
-
-def get_application_root():
-    """Retourne le chemin racine de l'application"""
-    if getattr(sys, 'frozen', False):
-        # Cas où l'application est empaquetée (ex: PyInstaller)
-        return os.path.dirname(sys.executable)
-    else:
-        # Cas d'exécution normale en Python
-        return os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))

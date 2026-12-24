@@ -1,11 +1,9 @@
 import os
-import sys
-from PyQt5 import QtWidgets
 from PyQt5.QtWidgets import (
     QMainWindow, QStackedWidget, QWidget, QVBoxLayout, QHBoxLayout, 
-    QLabel, QPushButton, QTextEdit, QSizePolicy, QSpacerItem, QFrame
+    QLabel, QPushButton, QSizePolicy, QSpacerItem
 )
-from PyQt5.QtGui import QPixmap, QIcon, QFont
+from PyQt5.QtGui import QPixmap, QIcon
 from PyQt5.QtCore import Qt, QSize
 
 # Fix the import statement to use the correct module path
@@ -135,20 +133,6 @@ class HomePage(QMainWindow):
         self.backToHomeFromConfigButton.setMinimumHeight(40)
         main_layout.addWidget(self.backToHomeFromConfigButton)
         
-        # Création d'un conteneur pour le contenu de l'onglet
-        content_widget = QWidget()
-        content_layout = QVBoxLayout(content_widget)
-        
-        # Placeholder (will be replaced by tabs in ui_main.py)
-        self.generationPlaceholder = QLabel()
-        self.generationPlaceholder.setAlignment(Qt.AlignCenter)
-        self.generationPlaceholder.setSizePolicy(
-            QSizePolicy.Expanding, QSizePolicy.Expanding
-        )
-        content_layout.addWidget(self.generationPlaceholder)
-        
-        main_layout.addWidget(content_widget)
-        
         return page
     
     def create_ssh_page(self):
@@ -239,20 +223,3 @@ class HomePage(QMainWindow):
     
     def show_console_connection(self):
         self.stackedWidget.setCurrentIndex(3)
-    
-# For testing the UI directly
-if __name__ == "__main__":
-    app = QtWidgets.QApplication(sys.argv)
-    window = HomePage()
-    window.show()
-    sys.exit(app.exec_())
-    self.consolePage = self.create_console_page()
-    self.stackedWidget.addWidget(self.consolePage)
-    self.stackedWidget.setCurrentWidget(self.consolePage)
-    
-# For testing the UI directly
-if __name__ == "__main__":
-    app = QtWidgets.QApplication(sys.argv)
-    window = HomePage()
-    window.show()
-    sys.exit(app.exec_())

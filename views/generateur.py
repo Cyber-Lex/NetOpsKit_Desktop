@@ -1,22 +1,20 @@
 import os
+import re
 import time
-import json
 import threading
 import schedule
 from datetime import datetime, timedelta
-import jinja2
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QTabWidget, QFormLayout, QLineEdit, QPushButton,
     QMessageBox, QFileDialog, QLabel, QHBoxLayout, QCheckBox, QProgressBar,
-    QComboBox, QFrame, QApplication, QTextEdit, QSplitter,
-    QTableWidget, QTableWidgetItem, QHeaderView, QDialog, QDialogButtonBox, QInputDialog
+    QComboBox, QFrame, QTextEdit, QTableWidget, QTableWidgetItem,
+    QHeaderView, QDialog, QDialogButtonBox
 )
 from PyQt5.QtCore import Qt, QThreadPool, QRunnable, pyqtSignal, QObject
 from PyQt5.QtGui import QColor
 
 import paramiko
-from scp import SCPClient
 from ui.modern_dialogs import ModernMessageBox
 
 #########################
@@ -89,7 +87,8 @@ class ScheduledTask:
 
 class ScheduleManager:
     """Gestionnaire des tâches planifiées"""
-    def __init__(self, inventory, file_path: str = "scheduled_tasks.json"):
+    def __init__(self, inventory, on_log, file_path: str = "scheduled_tasks.json"):
+        self.on_log = on_log
         self.file_path = file_path
         self.tasks = {}
         self.inventory = inventory
@@ -179,8 +178,10 @@ class ScheduleManager:
                     return
                 self.update_task_last_run(task_id)
                 if task_obj.task_type == "backup":
-                    worker = BackupWorker(task_obj.device_ips[0], task_obj.username, task_obj.password, task_obj.local_folder)
-                    worker.run()  # Exécution synchrone pour cet exemple
+                    for ip in task_obj.device_ips:
+                        worker = BackupWorker(ip, task_obj.username, task_obj.password, task_obj.local_folder)
+                        worker.signals.update_log.connect(self.on_log)
+                        worker.run()  # Synchrone : on est déjà dans le thread du planificateur
                 elif task_obj.task_type == "check":
                     worker = HealthCheckWorker(task_obj.device_ips[0], task_obj.username, task_obj.password)
                     worker.run()
@@ -236,6 +237,7 @@ class ResetWorker(QRunnable):
             self.signals.update_log.emit(f"[{self.remote_ip}] Connecté")
             
             channel = ssh.invoke_shell()
+            confirmed = False  # Le redémarrage a-t-il bien été demandé et confirmé ?
             time.sleep(1)
             if channel.recv_ready():
                 initial_output = channel.recv(9999).decode("utf-8", errors="ignore")
@@ -253,10 +255,12 @@ class ResetWorker(QRunnable):
                     if "proceed with reload" in output.lower() or "[confirm]" in output:
                         self.signals.update_log.emit(f"[{self.remote_ip}] Confirmation du redémarrage...")
                         output = self.send_command_and_log(channel, "\n", delay=1, expect_response=False)
+                        confirmed = True
                 else:
                     if "[confirm]" in output:
                         self.signals.update_log.emit(f"[{self.remote_ip}] Confirmation du redémarrage...")
                         output = self.send_command_and_log(channel, "\n", delay=1, expect_response=False)
+                        confirmed = True
                 time.sleep(2)
                 if channel.recv_ready():
                     output = channel.recv(9999).decode("utf-8", errors="ignore")
@@ -264,7 +268,7 @@ class ResetWorker(QRunnable):
                     if "proceed with reload" in output.lower() or "[confirm]" in output:
                         self.signals.update_log.emit(f"[{self.remote_ip}] Confirmation finale du redémarrage...")
                         self.send_command_and_log(channel, "\n", delay=1, expect_response=False)
-                self.signals.update_log.emit(f"[{self.remote_ip}] Redémarrage en cours...")
+                        confirmed = True
             
             elif self.device_type.lower() == "switch":
                 output = self.send_command_and_log(channel, "delete vlan.dat\n", delay=2)
@@ -285,7 +289,7 @@ class ResetWorker(QRunnable):
                 if "proceed with reload" in output.lower() or "[confirm]" in output:
                     self.signals.update_log.emit(f"[{self.remote_ip}] Confirmation du redémarrage...")
                     output = self.send_command_and_log(channel, "\n", delay=1, expect_response=False)
-                    self.signals.update_log.emit(f"[{self.remote_ip}] Redémarrage en cours...")
+                    confirmed = True
             
             elif self.device_type.lower() == "stormshield":
                 def send_command_and_wait_completion(channel, command, prompt_patterns, timeout=120, task_description=""):
@@ -361,6 +365,13 @@ class ResetWorker(QRunnable):
                     self.signals.update_log.emit(f"[{self.remote_ip}] La connexion a été interrompue")
                 
                 self.signals.finished.emit(f"Réinitialisation réussie pour {self.remote_ip}")
+                return
+            
+            ssh.close()
+            if not confirmed:
+                raise RuntimeError("l'équipement n'a pas demandé la confirmation du redémarrage, vérifiez son état")
+            self.signals.update_log.emit(f"[{self.remote_ip}] Redémarrage en cours...")
+            self.signals.finished.emit(f"Réinitialisation réussie pour {self.remote_ip}")
             
         except Exception as e:
             error_msg = f"[{self.remote_ip}] Erreur : {str(e)}"
@@ -393,6 +404,22 @@ class BackupWorker(QRunnable):
             self.signals.update_log.emit(log_message)
         return output
 
+    def read_running_config(self, channel, timeout=30):
+        """Lit « show running-config » jusqu'au prompt : une lecture unique tronque les grosses configs"""
+        channel.send("show running-config\n")
+        output = ""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if channel.recv_ready():
+                output += channel.recv(65535).decode("utf-8", errors="ignore")
+                deadline = time.time() + timeout  # Tant que des données arrivent, on continue
+            # « end » seul sur sa ligne puis le prompt terminent une running-config Cisco
+            elif re.search(r"^end\s+\S+[>#]\s*$", output, re.MULTILINE):
+                return output
+            else:
+                time.sleep(0.1)
+        raise RuntimeError("configuration reçue incomplète, sauvegarde annulée")
+
     def run(self):
         try:
             ssh = paramiko.SSHClient()
@@ -407,7 +434,7 @@ class BackupWorker(QRunnable):
                 channel.recv(9999)
             
             output = self.send_command_and_log(channel, "show running-config | include hostname\n", delay=2)
-            hostname = "unknown"
+            hostname = self.remote_ip  # Un nom commun écraserait les sauvegardes entre équipements
             for line in output.splitlines():
                 if "hostname" in line.lower():
                     parts = line.split()
@@ -424,13 +451,13 @@ class BackupWorker(QRunnable):
             os.makedirs(backup_path, exist_ok=True)
             local_file_path = os.path.join(backup_path, backup_filename)
             
-            temp_file = os.path.join(os.path.dirname(local_file_path), "temp_config.txt")
+            temp_file = local_file_path + ".tmp"
             self.send_command_and_log(channel, "terminal length 0\n", delay=1)
-            output = self.send_command_and_log(channel, "show running-config\n", delay=5)
+            output = self.read_running_config(channel)
             self.signals.update_log.emit(f"[{self.remote_ip}] Sauvegarde de la configuration en cours...")
             with open(temp_file, "w", encoding="utf-8") as f:
                 f.write(output)
-            os.rename(temp_file, local_file_path)
+            os.replace(temp_file, local_file_path)
             self.signals.update_log.emit(f"[{self.remote_ip}] Configuration sauvegardée dans: {local_file_path}")
             
             channel.close()
@@ -476,21 +503,17 @@ class GenerateurConfigWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.threadpool = QThreadPool()
-        self.threadpool.setMaxThreadCount(10)  # Limiter pour éviter la surcharge
+        self.threadpool.setMaxThreadCount(5)  # Limiter pour éviter la surcharge
         self.reset_results = []
         self.backup_results = []
-        self._worker_cache = {}
-        self._active_workers = 0
-        self._max_workers = 5
         
         # Création de l'inventaire minimal et du gestionnaire de planification
         self.device_inventory = DeviceInventory()
-        self.schedule_manager = ScheduleManager(self.device_inventory)
+        self.schedule_manager = ScheduleManager(self.device_inventory, self.update_log)
         self.schedule_manager.start_scheduler()
         self.initUI()
 
     def initUI(self):
-        self.load_stylesheet("style.qss")
         main_layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
         # Onglets existants
@@ -499,13 +522,6 @@ class GenerateurConfigWidget(QWidget):
         self.tabs.addTab(self.initPlannificationsTab(), "Planifications")
         self.tabs.addTab(self.initLogTab(), "Journaux")
         main_layout.addWidget(self.tabs)
-
-    def load_stylesheet(self, filename):
-        try:
-            with open(filename, "r") as f:
-                self.setStyleSheet(f.read())
-        except FileNotFoundError:
-            print(f"Fichier de style {filename} non trouvé.")
 
     # ----- Onglet Réinitialisation -----
     def initResetTab(self):
@@ -556,12 +572,6 @@ class GenerateurConfigWidget(QWidget):
         ips = [ip.strip() for ip in ips_text.split(",") if ip.strip()]
         if not ips:
             QMessageBox.warning(self, "Erreur", "Veuillez saisir au moins une adresse IP valide.")
-            return
-        
-        # Limitation du nombre de workers simultanés
-        if self._active_workers >= self._max_workers:
-            QMessageBox.warning(self, "Limite atteinte", 
-                              f"Maximum {self._max_workers} opérations simultanées autorisées.")
             return
         
         if device_type.lower() == "stormshield":
@@ -618,28 +628,14 @@ class GenerateurConfigWidget(QWidget):
         self.reset_progress_bar.setValue(0)
         self.reset_results = []
         
-        # Démarrer les workers avec limitation
-        batch_size = min(len(ips), self._max_workers)
-        for ip in ips[:batch_size]:
-            if self._active_workers < self._max_workers:
-                worker = ResetWorker(ip, username, password, device_type)
-                worker.signals.finished.connect(self.on_reset_finished)
-                worker.signals.finished.connect(lambda: self._decrement_worker_count())
-                worker.signals.update_log.connect(self.update_log)
-                if device_type.lower() == "stormshield":
-                    worker.signals.progress_update.connect(self.update_stormshield_progress)
-                self.threadpool.start(worker)
-                self._active_workers += 1
-
-    def _decrement_worker_count(self):
-        """Décremente le compteur de workers actifs"""
-        self._active_workers = max(0, self._active_workers - 1)
-        
-        # Lancer le prochain worker en file d'attente s'il en reste
-        if hasattr(self, '_pending_workers') and self._pending_workers:
-            next_worker = self._pending_workers.pop(0)
-            self.threadpool.start(next_worker)
-            self._active_workers += 1
+        # Le threadpool met en attente les équipements au-delà de 5
+        for ip in ips:
+            worker = ResetWorker(ip, username, password, device_type)
+            worker.signals.finished.connect(self.on_reset_finished)
+            worker.signals.update_log.connect(self.update_log)
+            if device_type.lower() == "stormshield":
+                worker.signals.progress_update.connect(self.update_stormshield_progress)
+            self.threadpool.start(worker)
 
     def update_stormshield_progress(self, ip, message, progress_value):
         if hasattr(self, 'stormshield_progress_bars') and ip in self.stormshield_progress_bars:
@@ -759,9 +755,11 @@ class GenerateurConfigWidget(QWidget):
             return
         self.tabs.setCurrentIndex(self.tabs.count() - 1)
         self.log_text.clear()
+        self.start_backups(ips, username, password, local_folder)
+
+    def start_backups(self, ips, username, password, local_folder):
         self.log_text.append("=== DÉBUT DE LA SAUVEGARDE ===")
-        total = len(ips)
-        self.backup_progress_bar.setMaximum(total)
+        self.backup_progress_bar.setMaximum(len(ips))
         self.backup_progress_bar.setValue(0)
         self.backup_results = []
         for ip in ips:
@@ -945,8 +943,8 @@ aaa authentication attempts login 3
             schedule_type = schedule_type_combo.currentData()
             
             try:
-                interval = int(interval_spinbox.text().strip())
-            except:
+                interval = max(1, int(interval_spinbox.text().strip()))
+            except ValueError:
                 interval = 1
                 
             enabled = enable_checkbox.isChecked()
@@ -1050,8 +1048,8 @@ aaa authentication attempts login 3
             task.schedule_type = schedule_type_combo.currentData()
             
             try:
-                task.interval = int(interval_edit.text().strip())
-            except:
+                task.interval = max(1, int(interval_edit.text().strip()))
+            except ValueError:
                 task.interval = 1
                 
             task.enabled = enable_checkbox.isChecked()
@@ -1085,11 +1083,7 @@ aaa authentication attempts login 3
         confirmation = ModernMessageBox.question(self, "Confirmation", f"Exécuter la tâche {task_id} maintenant ?")
         if confirmation == QMessageBox.Yes:
             # Toujours utiliser BackupWorker, car toutes les tâches sont de type sauvegarde
-            worker = BackupWorker(task.device_ips[0], task.username, task.password, task.local_folder)
-            worker.signals.finished.connect(self.on_backup_finished)
-            worker.signals.update_log.connect(self.update_log)
-            self.threadpool.start(worker)
-            
+            self.start_backups(task.device_ips, task.username, task.password, task.local_folder)
             self.schedule_manager.update_task_last_run(task_id)
             self.refresh_scheduled_tasks()
     # ----------------------- FIN MODIFICATIONS -----------------------

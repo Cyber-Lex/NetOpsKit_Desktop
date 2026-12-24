@@ -3,11 +3,10 @@ from PyQt5.QtWidgets import (
     QTextEdit, QMessageBox, QFileDialog, QLabel, QFrame, QApplication, QGraphicsDropShadowEffect,
     QTabWidget, QComboBox, QCheckBox, QGroupBox
 )
-from PyQt5.QtCore import Qt, QPropertyAnimation, QEasingCurve, QSettings
-from PyQt5.QtGui import QColor, QFont
+from PyQt5.QtCore import QPropertyAnimation, QEasingCurve, QSettings
+from PyQt5.QtGui import QColor
 import jinja2
 from datetime import datetime
-import sys
 
 class BaseConfigWidget(QWidget):
     def __init__(self, parent=None):

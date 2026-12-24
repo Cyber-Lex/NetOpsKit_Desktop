@@ -1,3 +1,5 @@
+import csv
+import html
 import sys
 import os
 import socket
@@ -7,22 +9,18 @@ import logging
 import json
 import re
 from datetime import datetime
-from collections import defaultdict
-from dataclasses import dataclass
-from queue import Queue
-from typing import Dict, List, Optional, Tuple, Union, Set
+from collections import defaultdict, deque
+from typing import Dict, Optional, Tuple, Set
 
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
     QPushButton, QLineEdit, QTableWidget, QTableWidgetItem, QHeaderView,
-    QComboBox, QLabel, QSpinBox, QTextEdit, QFileDialog, QMessageBox,
-    QGroupBox, QTabWidget, QSplitter, QTreeWidget, QTreeWidgetItem, QCheckBox,
-    QMenu, QAction, QInputDialog, QColorDialog, QToolBar, QSystemTrayIcon,
-    QDateTimeEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QStatusBar,
-    QProgressBar, QFrame, QSlider, QDialog, QTextBrowser, QScrollArea
+    QComboBox, QLabel, QSpinBox, QFileDialog, QMessageBox, QGroupBox,
+    QTabWidget, QSplitter, QTreeWidget, QTreeWidgetItem, QCheckBox, QMenu,
+    QFrame, QTextBrowser
 )
-from PyQt5.QtCore import Qt, QTimer, pyqtSignal, QObject, QSize, QDateTime, QSettings
-from PyQt5.QtGui import QColor, QBrush, QFont, QTextCursor, QIcon, QPalette, QPixmap, QFontDatabase
+from PyQt5.QtCore import Qt, QTimer, pyqtSignal, QObject, QSettings
+from PyQt5.QtGui import QColor, QBrush, QFont, QTextCursor
 
 # Tente d'importer netifaces pour la détection des interfaces réseau
 try:
@@ -44,11 +42,6 @@ DEFAULT_PORT = 514
 MAX_LOG_ENTRIES = 10000  # Nombre maximum d'entrées à conserver dans la table
 APP_VERSION = "3.0"
 APP_TITLE = "Serveur SYSLOG Professional Edition"
-
-# --- Création du répertoire des ressources si nécessaire ---
-RESOURCES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
-if not os.path.exists(RESOURCES_DIR):
-    os.makedirs(RESOURCES_DIR)
 
 # --- Classes pour le serveur SYSLOG ---
 
@@ -76,7 +69,7 @@ class SyslogParser:
     @staticmethod
     def parse_syslog_message(message: str) -> Tuple[int, int, str]:
         # Format traditionnel: <PRI>Timestamp Host Message
-        pri_match = re.match(r'<(\d+)>(.*)', message)
+        pri_match = re.match(r'<(\d+)>(.*)', message, re.DOTALL)
         if pri_match:
             pri = int(pri_match.group(1))
             facility_num = pri // 8
@@ -170,9 +163,9 @@ class ServerConfig:
         if settings.contains("buffer_size"):
             self.buffer_size = int(settings.value("buffer_size"))
         if settings.contains("auto_start"):
-            self.auto_start = settings.value("auto_start") == "true"
+            self.auto_start = settings.value("auto_start", type=bool)
         if settings.contains("save_logs"):
-            self.save_logs = settings.value("save_logs") == "true"
+            self.save_logs = settings.value("save_logs", type=bool)
         if settings.contains("log_directory"):
             self.log_directory = settings.value("log_directory")
         if settings.contains("filters"):
@@ -209,7 +202,7 @@ class SyslogStats:
     def get_stats_dict(self) -> dict:
         uptime = (datetime.now() - self.start_time).total_seconds()
         msgs_per_sec = self.message_count / max(1, uptime)
-        top_hosts = sorted(self.messages_per_host.items(), key=lambda x: x[1], reverse=True)[:10]
+        top_hosts = sorted(list(self.messages_per_host.items()), key=lambda x: x[1], reverse=True)[:10]
         return {
             "message_count": self.message_count,
             "uptime_seconds": uptime,
@@ -240,33 +233,35 @@ class SyslogServer:
         self.hosts_timer.timeout.connect(self.emit_active_hosts)
         self.hosts_timer.start(10000)  # Mise à jour toutes les 10 secondes
         
-        # Création des répertoires nécessaires
-        self._ensure_directories()
-        
     def start(self) -> None:
+        """Ouvre le port et écoute ; lève une exception si c'est impossible"""
         try:
+            if self.config.save_logs:
+                os.makedirs(self.config.log_directory, exist_ok=True)
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.sock.bind((self.config.host, self.config.port))
+            self.sock.settimeout(0.5)
             self.running = True
             logger.info(f"Syslog Server démarré sur {self.config.host}:{self.config.port}")
             self.signals.server_started.emit(self.config.host, self.config.port)
             self.stats.reset()
             self.active_hosts.clear()
-            if self.config.save_logs and not os.path.exists(self.config.log_directory):
-                os.makedirs(self.config.log_directory)
             self.worker = threading.Thread(target=self._receive_loop, daemon=True)
             self.worker.start()
         except Exception as e:
             logger.error(f"Erreur lors du démarrage du serveur syslog: {e}")
-            self.signals.log_message.emit("ERROR", f"Erreur lors du démarrage: {e}")
             self.running = False
+            if self.sock:
+                self.sock.close()
+                self.sock = None
+            raise
 
     def stop(self) -> None:
         self.running = False
         try:
             if self.sock:
                 self.sock.close()
+                self.worker.join(timeout=1)  # Sinon un redémarrage rapide laisserait deux threads
                 self.sock = None
             logger.info("Syslog Server arrêté")
             self.signals.server_stopped.emit()
@@ -278,7 +273,6 @@ class SyslogServer:
         log_files = {}  # Dict[str, Dict[str, Any]]
         while self.running:
             try:
-                self.sock.settimeout(0.5)
                 try:
                     data, addr = self.sock.recvfrom(self.config.buffer_size)
                 except socket.timeout:
@@ -311,10 +305,11 @@ class SyslogServer:
                     if self.config.save_logs:
                         log_date = datetime.now().strftime("%Y-%m-%d")
                         log_filename = os.path.join(self.config.log_directory, f"{src_ip}_{log_date}.log")
-                        if src_ip not in log_files or log_date not in log_files[src_ip]:
+                        if src_ip not in log_files or log_files[src_ip]["date"] != log_date:
                             try:
                                 if src_ip in log_files:
                                     log_files[src_ip]["file"].close()
+                                os.makedirs(self.config.log_directory, exist_ok=True)
                                 log_files[src_ip] = {"date": log_date, "file": open(log_filename, "a", encoding="utf-8")}
                             except Exception as e:
                                 logger.error(f"Erreur lors de l'ouverture du fichier de log {log_filename}: {e}")
@@ -330,7 +325,10 @@ class SyslogServer:
                     logger.error(f"Erreur lors du traitement du message: {e}")
                     self.signals.log_message.emit("ERROR", f"Erreur lors du traitement du message: {e}")
             except Exception as e:
+                if not self.running:  # Socket fermé par stop()
+                    break
                 logger.error(f"Erreur dans la réception syslog: {e}")
+                time.sleep(0.1)
                 self.signals.log_message.emit("ERROR", f"Erreur dans la réception: {e}")
         
         # Fermeture des fichiers de logs à la fin
@@ -347,11 +345,17 @@ class SyslogServer:
     
     def emit_active_hosts(self) -> None:
         if self.running:
-            self.signals.active_hosts_updated.emit(self.active_hosts)
+            self.signals.active_hosts_updated.emit(set(self.active_hosts))
 
-    def _ensure_directories(self) -> None:
-        if self.config.save_logs and not os.path.exists(self.config.log_directory):
-            os.makedirs(self.config.log_directory)
+def export_table(table: QTableWidget, rows, file_path: str) -> None:
+    """Écrit des lignes d'une table, en CSV ou en texte tabulé selon l'extension"""
+    headers = [table.horizontalHeaderItem(col).text() for col in range(table.columnCount())]
+    is_csv = file_path.lower().endswith('.csv')
+    with open(file_path, 'w', encoding='utf-8', newline='' if is_csv else None) as f:
+        write = csv.writer(f, quoting=csv.QUOTE_ALL).writerow if is_csv else lambda cells: f.write("\t".join(cells) + "\n")
+        write(headers)
+        for row in rows:
+            write([table.item(row, col).text() for col in range(table.columnCount())])
 
 # --- Widget d'affichage des logs ---
 class EnhancedLogTable(QTableWidget):
@@ -369,18 +373,18 @@ class EnhancedLogTable(QTableWidget):
         self.customContextMenuRequested.connect(self.showContextMenu)
         self.max_entries = MAX_LOG_ENTRIES
         self.filtered_host = None  # Pour filtrer par hôte
-        self.all_rows = []  # Pour stocker toutes les lignes avant filtrage
+        self.all_rows = deque(maxlen=MAX_LOG_ENTRIES)  # Tous les messages, filtrés ou non
+        # Ne mesurer que les lignes visibles, sinon chaque message en remesure des centaines
+        self.horizontalHeader().setResizeContentsPrecision(0)
         
     def addMessage(self, timestamp: str, source: str, facility_num: int, severity_num: int, message: str) -> None:
-        # Si filtre actif, vérifier si ce message correspond au filtre
-        source_ip = source.split(":")[0]
-        if self.filtered_host and source_ip != self.filtered_host:
-            # Stocker quand même le message pour pouvoir le récupérer si le filtre change
-            self.all_rows.append((timestamp, source, facility_num, severity_num, message))
-            if len(self.all_rows) > self.max_entries * 2:  # Limiter la taille
-                self.all_rows = self.all_rows[len(self.all_rows) - self.max_entries:]
-            return
-            
+        self.all_rows.append((timestamp, source, facility_num, severity_num, message))
+        if not self.filtered_host or source.split(":")[0] == self.filtered_host:
+            self.insertMessage(timestamp, source, facility_num, severity_num, message)
+
+    def insertMessage(self, timestamp: str, source: str, facility_num: int, severity_num: int, message: str) -> None:
+        scrollbar = self.verticalScrollBar()
+        follow = scrollbar.value() >= scrollbar.maximum()  # Ne pas arracher l'utilisateur à sa lecture
         if self.rowCount() >= self.max_entries:
             self.removeRow(0)
         
@@ -419,23 +423,17 @@ class EnhancedLogTable(QTableWidget):
         self.setItem(row, 3, severity_item)
         self.setItem(row, 4, message_item)
         
-        # Assurer que le nouveau message est visible
-        self.scrollToBottom()
+        if follow:
+            self.scrollToBottom()
     
     def setFilterHost(self, host: Optional[str]) -> None:
         """Filtre les logs pour n'afficher que ceux de l'hôte spécifié"""
         self.filtered_host = host
         self.clearTable()
         
-        if not host or host == "Tous les équipements":
-            # Afficher tous les messages stockés
-            for msg in self.all_rows[-self.max_entries:]:
-                self.addMessage(msg[0], msg[1], msg[2], msg[3], msg[4])
-        else:
-            # Filtrer et afficher seulement les messages de l'hôte spécifié
-            filtered_msgs = [msg for msg in self.all_rows if msg[1].split(":")[0] == host]
-            for msg in filtered_msgs[-self.max_entries:]:
-                self.addMessage(msg[0], msg[1], msg[2], msg[3], msg[4])
+        for msg in self.all_rows:
+            if not host or msg[1].split(":")[0] == host:
+                self.insertMessage(*msg)
     
     def clearTable(self) -> None:
         """Vide la table sans perdre les données"""
@@ -458,7 +456,7 @@ class EnhancedLogTable(QTableWidget):
             self.copySelectedToClipboard()
         elif action == clear_action:
             self.clearTable()
-            self.all_rows = []  # Effacer aussi l'historique
+            self.all_rows.clear()  # Effacer aussi l'historique
         elif action == export_action:
             self.exportSelection()
             
@@ -485,24 +483,7 @@ class EnhancedLogTable(QTableWidget):
         if not file_path:
             return
         try:
-            with open(file_path, 'w', encoding='utf-8') as f:
-                headers = [self.horizontalHeaderItem(col).text() for col in range(self.columnCount())]
-                if file_path.lower().endswith('.csv'):
-                    f.write(",".join([f'"{h}"' for h in headers]) + "\n")
-                    for row in sorted(selected_rows):
-                        row_data = []
-                        for col in range(self.columnCount()):
-                            item = self.item(row, col)
-                            cell_text = item.text() if item else ""
-                            escaped_text = cell_text.replace('"', '""')
-                            row_data.append(f'"{escaped_text}"')
-                        f.write(",".join(row_data) + "\n")
-                else:
-                    f.write("\t".join(headers) + "\n")
-                    f.write("-" * 100 + "\n")
-                    for row in sorted(selected_rows):
-                        row_data = [self.item(row, col).text() if self.item(row, col) else "" for col in range(self.columnCount())]
-                        f.write("\t".join(row_data) + "\n")
+            export_table(self, sorted(selected_rows), file_path)
             QMessageBox.information(self, "Export réussi", f"Les données ont été exportées vers {file_path}")
         except Exception as e:
             QMessageBox.critical(self, "Erreur", f"Erreur lors de l'export: {e}")
@@ -740,7 +721,7 @@ class HostLogWidget(QWidget):
                 for j in range(network_item.childCount()):
                     host_item = network_item.child(j)
                     if host_item.text(0) == host_to_close:
-                        host_item.setForeground(0, self.host_list.foreground(0))
+                        host_item.setForeground(0, QBrush())
                         host_item.setFont(0, self.host_list.font())
                         break
             
@@ -753,9 +734,12 @@ class HostLogWidget(QWidget):
     def clearLogs(self) -> None:
         for host, info in self.hosts.items():
             info["table"].clearTable()
+            info["table"].all_rows.clear()
 
 # --- Widget de statistiques amélioré ---
 class StatsWidget(QWidget):
+    reset_confirmed = pyqtSignal()
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.current_stats = {}  # Stockage des statistiques actuelles
@@ -862,7 +846,7 @@ class StatsWidget(QWidget):
             QMessageBox.Yes | QMessageBox.No
         )
         if reply == QMessageBox.Yes:
-            self.parent().resetServerStats()
+            self.reset_confirmed.emit()
         
     def updateStats(self, stats: dict) -> None:
         # Mise à jour des informations générales
@@ -909,18 +893,6 @@ class StatsWidget(QWidget):
                     self.severity_list.item(row, col).setForeground(QBrush(QColor(severity_color)))
                     if int(severity_num) <= 2:  # Emergency, Alert, Critical
                         self.severity_list.item(row, col).setFont(QFont("", -1, QFont.Bold))
-
-# Classe de boîte de dialogue d'erreur moderne
-class ModernErrorDialog(QMessageBox):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setIcon(QMessageBox.Critical)
-        self.setWindowTitle("Erreur")
-        
-    def show_error(self, title: str, message: str) -> None:
-        self.setWindowTitle(title)
-        self.setText(message)
-        self.exec_()
 
 class SyslogServerGUI(QMainWindow):
     def __init__(self) -> None:
@@ -1046,13 +1018,15 @@ class SyslogServerGUI(QMainWindow):
         self.host_combo = QComboBox()
         self.port_spin = QSpinBox()
         self.port_spin.setRange(1, 65535)
-        self.port_spin.setValue(DEFAULT_PORT)
+        self.port_spin.setValue(self.config.port)
+        self.host_combo.addItem("Toutes les interfaces (0.0.0.0)", "0.0.0.0")
         if NETIFACES_AVAILABLE:
             for iface in netifaces.interfaces():
                 addrs = netifaces.ifaddresses(iface)
                 if netifaces.AF_INET in addrs:
                     for addr in addrs[netifaces.AF_INET]:
                         self.host_combo.addItem(f"{iface} - {addr['addr']}", addr['addr'])
+        self.host_combo.setCurrentIndex(max(0, self.host_combo.findData(self.config.host)))
         layout.addRow("Interface:", self.host_combo)
         layout.addRow("Port:", self.port_spin)
         return group
@@ -1140,6 +1114,7 @@ class SyslogServerGUI(QMainWindow):
 
     def addStatsTab(self):
         self.stats_widget = StatsWidget()
+        self.stats_widget.reset_confirmed.connect(self.resetServerStats)
         self.stats_widget.setContentsMargins(20, 20, 20, 20)
         self.tab_widget.addTab(self.stats_widget, "Statistiques")
 
@@ -1321,12 +1296,11 @@ class SyslogServerGUI(QMainWindow):
     def setupConnections(self):
         self.start_button.clicked.connect(self.startServer)
         self.stop_button.clicked.connect(self.stopServer)
-        self.auto_start_check.toggled.connect(self.updateConfig)
-        self.save_logs_check.toggled.connect(self.updateConfig)
-        
-        # Initialiser les contrôles avec les valeurs de config
+        # Initialiser avant de connecter : le premier setChecked écraserait l'autre réglage
         self.auto_start_check.setChecked(self.config.auto_start)
         self.save_logs_check.setChecked(self.config.save_logs)
+        self.auto_start_check.toggled.connect(self.updateConfig)
+        self.save_logs_check.toggled.connect(self.updateConfig)
         
         if self.config.auto_start:
             QTimer.singleShot(500, self.startServer)
@@ -1348,7 +1322,7 @@ class SyslogServerGUI(QMainWindow):
             if not self.server:
                 self.server = SyslogServer(config=self.config)
                 self.server.signals.new_message.connect(self.onNewMessage)
-                self.server.signals.log_message.connect(self.addLogMessage)
+                self.server.signals.log_message.connect(self.onServerLog)
                 self.server.signals.server_started.connect(self.onServerStarted)
                 self.server.signals.server_stopped.connect(self.onServerStopped)
                 self.server.signals.stats_updated.connect(self.onStatsUpdated)
@@ -1367,8 +1341,7 @@ class SyslogServerGUI(QMainWindow):
             self.start_button.setEnabled(False)
             self.stop_button.setEnabled(True)
         except Exception as e:
-            error_dialog = ModernErrorDialog(self)
-            error_dialog.show_error("Erreur de démarrage", str(e))
+            QMessageBox.critical(self, "Erreur de démarrage", str(e))
             self.addLogMessage(f"Erreur au démarrage: {e}", error=True)
             
     def stopServer(self) -> None:
@@ -1451,7 +1424,7 @@ class SyslogServerGUI(QMainWindow):
         )
         if reply == QMessageBox.Yes:
             self.log_table.clearTable()
-            self.log_table.all_rows = []  # Effacer aussi l'historique
+            self.log_table.all_rows.clear()  # Effacer aussi l'historique
             self.host_log_widget.clearLogs()
             self.addLogMessage("Tous les logs ont été effacés")
     
@@ -1464,37 +1437,20 @@ class SyslogServerGUI(QMainWindow):
         )
         if file_path:
             try:
-                with open(file_path, 'w', encoding='utf-8') as f:
-                    headers = ["Timestamp", "Source", "Facility", "Severity", "Message"]
-                    if file_path.lower().endswith('.csv'):
-                        f.write(",".join([f'"{h}"' for h in headers]) + "\n")
-                        for row in range(self.log_table.rowCount()):
-                            row_data = []
-                            for col in range(self.log_table.columnCount()):
-                                item = self.log_table.item(row, col)
-                                cell_text = item.text() if item else ""
-                                escaped_text = cell_text.replace('"', '""')
-                                row_data.append(f'"{escaped_text}"')
-                            f.write(",".join(row_data) + "\n")
-                    else:
-                        f.write("\t".join(headers) + "\n")
-                        f.write("-" * 100 + "\n")
-                        for row in range(self.log_table.rowCount()):
-                            row_data = []
-                            for col in range(self.log_table.columnCount()):
-                                item = self.log_table.item(row, col)
-                                row_data.append(item.text() if item else "")
-                            f.write("\t".join(row_data) + "\n")
+                export_table(self.log_table, range(self.log_table.rowCount()), file_path)
                 QMessageBox.information(self, "Export réussi", f"Les données ont été exportées vers {file_path}")
             except Exception as e:
                 QMessageBox.critical(self, "Erreur", f"Erreur lors de la sauvegarde: {e}")
                 self.addLogMessage(f"Erreur lors de la sauvegarde: {e}", error=True)
         
+    def onServerLog(self, level: str, message: str) -> None:
+        self.addLogMessage(message, error=level == "ERROR")
+
     def addLogMessage(self, message: str, error: bool = False) -> None:
         """Ajoute un message au journal de l'application"""
         timestamp = datetime.now().strftime("[%Y-%m-%d %H:%M:%S] ")
         color = "#e74c3c" if error else "#3498db"  # Rouge ou bleu selon le style global
-        msg = f'<span style="color: {color};">{timestamp}{message}</span>'
+        msg = f'<span style="color: {color};">{timestamp}{html.escape(message)}</span>'
         self.log_text.append(msg)
         # Assure que le dernier message ajouté est visible
         cursor = self.log_text.textCursor()
@@ -1528,16 +1484,6 @@ class SyslogServerGUI(QMainWindow):
         except Exception as e:
             logger.error(f"Erreur lors de la fermeture: {e}")
             event.accept()
-
-# Structure de données pour les messages SysLog
-@dataclass
-class SyslogMessage:
-    timestamp: str
-    source: str
-    facility: int
-    severity: int
-    message: str
-    raw: str
 
 # --- Point d'entrée de l'application ---
 def main() -> None:

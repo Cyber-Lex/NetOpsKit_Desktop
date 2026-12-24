@@ -2,16 +2,13 @@ from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QFormLayout, QLineEdit, QPushButton, QTextEdit,
     QMessageBox, QFileDialog, QComboBox, QLabel, QListWidget, QListWidgetItem,
     QHBoxLayout, QFrame, QGraphicsDropShadowEffect, QApplication, QGroupBox,
-    QTabWidget, QCheckBox, QSpinBox, QSplitter, QDialog, QSizePolicy, QTableWidget, 
-    QHeaderView, QDialogButtonBox, QTableWidgetItem, QScrollArea
+    QTabWidget, QCheckBox, QSplitter, QDialog, QScrollArea
 )
 from PyQt5.QtCore import Qt, QPropertyAnimation, QEasingCurve, QSettings, pyqtSignal
-from PyQt5.QtGui import QColor, QIcon
+from PyQt5.QtGui import QColor
 import jinja2
 from datetime import datetime
-import sys
 import re
-import json
 
 class SwitchConfigWidget(QWidget):
     # Dictionnaire des modèles de switch et leurs ports
@@ -821,7 +818,6 @@ class SwitchConfigWidget(QWidget):
 
     def addDefaultVlans(self):
         current_text = self.vlans_edit.toPlainText().strip()
-        default_vlans_text = "\n".join([f"{vlan['id']}:{vlan['name']}" for vlan in self.default_vlans])
         if current_text:
             current_vlans = {line.split(":")[0].strip() for line in current_text.split("\n") if ":" in line}
             vlans_to_add = []
@@ -969,12 +965,6 @@ interface {{ port_data.port }}
  switchport port-security mac-address sticky
  switchport port-security violation shutdown
 {% endif %}
-{% if dhcp_snooping %}
- ip dhcp snooping trust
-{% endif %}
-{% if arp_inspection %}
- ip arp inspection trust
-{% endif %}
 {% endfor %}
 {% endif %}
 {% if trunk_ports %}
@@ -983,6 +973,12 @@ interface {{ port }}
  description TRUNK PORT
  switchport mode trunk
  switchport trunk allowed vlan all
+{% if dhcp_snooping %}
+ ip dhcp snooping trust
+{% endif %}
+{% if arp_inspection %}
+ ip arp inspection trust
+{% endif %}
 {% endfor %}
 {% endif %}
 {% if vlan666_ports %}

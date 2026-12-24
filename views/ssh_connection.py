@@ -1,11 +1,35 @@
+import re
 import time
 import paramiko
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QFormLayout, QLineEdit, QPushButton, QTextEdit, QMessageBox, QHBoxLayout, 
-    QApplication, QProgressBar, QLabel, QGroupBox, QSplitter, QFrame, QGridLayout, QFileDialog
+    QWidget, QVBoxLayout, QLineEdit, QPushButton, QTextEdit, QMessageBox, QHBoxLayout, QProgressBar, 
+    QLabel, QGroupBox, QGridLayout, QFileDialog
 )
-from PyQt5.QtCore import QTimer, QThread, pyqtSignal, Qt
+from PyQt5.QtCore import QThread, pyqtSignal
 from PyQt5.QtGui import QTextCursor
+
+# IOS signale un refus par une ligne commençant par « % »
+CISCO_ERROR = re.compile(r"^% ?(?:Invalid|Incomplete|Ambiguous|Unknown|Error|Bad)", re.MULTILINE)
+
+class SSHConnectThread(QThread):
+    """Connexion hors du thread de l'interface, qui se figeait jusqu'à 15 s"""
+    connected = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, host, port, username, password):
+        super().__init__()
+        self.args = dict(hostname=host, port=port, username=username, password=password,
+                         timeout=5, banner_timeout=5, auth_timeout=10)
+
+    def run(self):
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        try:
+            client.connect(**self.args)
+            self.connected.emit(client)
+        except Exception as e:
+            client.close()
+            self.failed.emit(str(e))
 
 # Classe de thread pour l'injection de configuration SSH
 class SSHConfigInjectionThread(QThread):
@@ -37,6 +61,8 @@ class SSHConfigInjectionThread(QThread):
             
             # Attendre que le prompt apparaisse
             time.sleep(1)
+            initial_output = ""
+            errors = 0
             
             if shell.recv_ready():
                 initial_output = shell.recv(self.BUFFER_SIZE).decode(errors='ignore')
@@ -80,6 +106,9 @@ class SSHConfigInjectionThread(QThread):
                 
                 # Attente et lecture des réponses avec détection du prompt
                 response = self.read_until_prompt(shell)
+                if CISCO_ERROR.search(response):
+                    errors += 1
+                    self.line_injected.emit("error", f"Commande refusée par l'équipement : {cmd}")
                 
                 # Mise à jour de la progression
                 self.progress_update.emit(processed_lines, total_lines)
@@ -95,7 +124,10 @@ class SSHConfigInjectionThread(QThread):
                     self.line_injected.emit("response", f"Sortie finale: {final_output}")
             
             shell.close()
-            self.injection_complete.emit(True, "Configuration injectée avec succès.")
+            if errors:
+                self.injection_complete.emit(False, f"Injection terminée, mais {errors} commande(s) refusée(s). Consultez le journal.")
+            else:
+                self.injection_complete.emit(True, "Configuration injectée avec succès.")
         except Exception as e:
             self.injection_complete.emit(False, f"Erreur lors de l'injection: {str(e)}")
 
@@ -125,10 +157,8 @@ class SSHConfigInjectionThread(QThread):
                 buffer += chunk
                 
                 # Vérifier si un prompt est présent dans la sortie
-                for prompt in self.CISCO_PROMPTS:
-                    if prompt in buffer:
-                        prompt_detected = True
-                        break
+                # (en toute fin : l'écho de la commande contient déjà « # »)
+                prompt_detected = buffer.rstrip().endswith((">", "#"))
                         
                 # Reset timeout si on reçoit des données
                 if chunk:
@@ -160,6 +190,7 @@ class SSHConnection(QWidget):
         super().__init__(parent)
         self.client = None
         self.injection_thread = None
+        self.connect_thread = None
         self.parent = parent
         self.setWindowTitle("Injecteur de Configuration SSH")
         
@@ -285,18 +316,11 @@ class SSHConnection(QWidget):
         main_layout.addWidget(self.inject_config_button)
         
         # Status label aussi accessible par HomePage
-        self.status_label = QLabel("Status: Déconnecté")
+        self.status_label = QLabel("Statut : déconnecté")
         self.status_label.setMinimumHeight(30)
         self.status_label.setObjectName("sshStatusLabel")
         main_layout.addWidget(self.status_label)
         
-        # Configure layout
-        self.setMinimumSize(500, 600)
-        
-        # Timer pour mettre à jour l'interface
-        self.timer = QTimer()
-        self.timer.timeout.connect(self.update_log)
-        self.timer.start(50)
 
     def log(self, message, msg_type="info"):
         """Ajoute un message au journal"""
@@ -323,50 +347,27 @@ class SSHConnection(QWidget):
         
         self.log(f"Connexion SSH sur {host}:{port} avec l'identifiant '{username}'...")
         
-        try:
-            # Configuration du client SSH optimisée pour Cisco
-            self.client = paramiko.SSHClient()
-            self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            
-            # Configuration des timeout pour une meilleure réactivité
-            self.client.connect(
-                hostname=host, 
-                port=port, 
-                username=username, 
-                password=password,
-                timeout=5,        # Timeout de connexion
-                banner_timeout=5, # Timeout pour le banner SSH
-                auth_timeout=10   # Timeout pour l'authentification
-            )
-            self.log("Connexion SSH réussie", "success")
-            
-            # On crée une session shell juste pour tester, mais on ne la garde pas active
-            temp_shell = self.client.invoke_shell()
-            temp_shell.settimeout(1.0)
-            
-            # Attendre le prompt initial
-            time.sleep(1.0)
-            initial_response = ""
-            if temp_shell.recv_ready():
-                initial_response = temp_shell.recv(4096).decode(errors='ignore')
-                self.log("Connexion à l'équipement Cisco établie", "success")
-            
-            # Désactiver le paging pour obtenir des sorties complètes
-            temp_shell.send("terminal length 0\n")
-            time.sleep(0.5)
-            
-            # Récupérer et ignorer la réponse à cette commande
-            if temp_shell.recv_ready():
-                temp_shell.recv(4096)
-            
-            # Fermer cette session shell de test - on n'en a plus besoin
-            temp_shell.close()
-            
-        except Exception as e:
-            self.log(f"Erreur de connexion SSH : {str(e)}", "error")
-            QMessageBox.critical(self, "Erreur de connexion", 
-                                f"Impossible de se connecter à l'équipement Cisco sur {host}:{port}\n\nErreur: {str(e)}")
-            self.client = None
+        self.connect_button.setEnabled(False)
+        self.status_label.setText(f"Statut : connexion à {host}…")
+        self.connect_thread = SSHConnectThread(host, port, username, password)
+        self.connect_thread.connected.connect(self.on_ssh_connected)
+        self.connect_thread.failed.connect(self.on_ssh_failed)
+        self.connect_thread.start()
+
+    def on_ssh_connected(self, client):
+        if self.client:
+            self.client.close()
+        self.client = client
+        self.connect_button.setEnabled(True)
+        self.status_label.setText(f"Statut : connecté à {self.connect_thread.args['hostname']}")
+        self.log("Connexion SSH réussie", "success")
+
+    def on_ssh_failed(self, error):
+        self.connect_button.setEnabled(True)
+        self.status_label.setText("Statut : déconnecté")
+        self.log(f"Erreur de connexion SSH : {error}", "error")
+        QMessageBox.critical(self, "Erreur de connexion",
+                             f"Impossible de se connecter à {self.connect_thread.args['hostname']}.\n\n{error}")
 
     def disconnect(self):
         if self.injection_thread and self.injection_thread.isRunning():
@@ -377,6 +378,7 @@ class SSHConnection(QWidget):
                 self.client.close()
                 self.log("Déconnexion SSH réussie", "success")
                 self.client = None
+                self.status_label.setText("Statut : déconnecté")
             except Exception as e:
                 self.log(f"Erreur lors de la déconnexion SSH : {str(e)}", "error")
         else:
@@ -439,33 +441,10 @@ class SSHConnection(QWidget):
             # Vérifier si la connexion SSH est toujours active
             transport = self.client.get_transport()
             if transport is None or not transport.is_active():
-                self.log("La connexion SSH n'est plus active. Reconnexion...", "warning")
-                
-                # On peut essayer de se reconnecter ici
-                host = self.host_line.text()
-                try:
-                    port = int(self.port_line.text())
-                except ValueError:
-                    self.log("Erreur : Port invalide", "error")
-                    return
-                
-                username = self.username_line.text()
-                password = self.password_line.text()
-                
-                try:
-                    self.client.connect(
-                        hostname=host, 
-                        port=port, 
-                        username=username, 
-                        password=password,
-                        timeout=5
-                    )
-                    self.log("Reconnexion SSH réussie", "success")
-                except Exception as e:
-                    self.log(f"Échec de reconnexion SSH : {str(e)}", "error")
-                    QMessageBox.critical(self, "Erreur de connexion", 
-                                        f"Impossible de rétablir la connexion SSH.\n\nErreur: {str(e)}")
-                    return
+                self.client = None
+                self.status_label.setText("Statut : déconnecté")
+                QMessageBox.critical(self, "Connexion perdue", "La connexion SSH a été perdue. Reconnectez-vous, puis relancez l'injection.")
+                return
             
             # Créer et configurer le thread d'injection
             self.injection_thread = SSHConfigInjectionThread(self.client, config)
@@ -502,9 +481,6 @@ class SSHConnection(QWidget):
         self.disconnect_button.setEnabled(True)
         self.stop_injection_button.setEnabled(False)
         
-        # Compléter la barre de progression
-        self.progress_bar.setValue(100)
-        
         # Ajouter le message final
         if success:
             self.log(message, "success")
@@ -526,25 +502,11 @@ class SSHConnection(QWidget):
         if self.injection_thread and self.injection_thread.isRunning():
             self.log("Arrêt de l'injection en cours...", "info")
             self.injection_thread.stop()
-            self.injection_thread.wait(1000)  # Attendre max 1 seconde
-            
-            # Si le thread est toujours en cours après délai
-            if self.injection_thread.isRunning():
-                self.log("Arrêt forcé du thread...", "error")
-                self.injection_thread.terminate()
-                
-            self.connect_button.setEnabled(True)
-            self.disconnect_button.setEnabled(True)
+            # Le thread finit sa commande puis émet injection_complete, qui réactive les boutons
             self.stop_injection_button.setEnabled(False)
-
-    def update_log(self):
-        # Cette méthode est appelée régulièrement par le timer
-        QApplication.processEvents()
 
     def open_file_dialog(self):
         """Open file dialog to select configuration file and inject it"""
-        self.status_label.setText("Status: Sélection du fichier de configuration...")
-        
         file_name, _ = QFileDialog.getOpenFileName(
             self, 
             "Sélectionner un fichier de configuration", 
@@ -557,8 +519,7 @@ class SSHConnection(QWidget):
                 with open(file_name, "r", encoding="utf-8") as f:
                     config = f.read()
                 # Inject the configuration
-                self.inject_configuration(config)
-                QMessageBox.information(self, "Succès", "Configuration injectée avec succès via SSH.")
+                self.inject_configuration(config)  # Le résultat est annoncé par on_injection_complete
             except Exception as e:
                 QMessageBox.warning(self, "Erreur", f"Erreur lors de l'injection : {e}")
 

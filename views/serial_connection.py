@@ -1,15 +1,15 @@
 import time
-import os  # Add os module import
+import os
 import serial
 from serial.tools import list_ports
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, 
-    QLineEdit, QPushButton, QTextEdit, QMessageBox, QComboBox, 
-    QLabel, QFrame, QApplication, QSplitter, QProgressBar, QGroupBox,
-    QFileDialog  # Add QFileDialog for file selection
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLineEdit, QPushButton,
+    QTextEdit, QMessageBox, QComboBox, QLabel, QProgressBar, QGroupBox, QFileDialog
 )
-from PyQt5.QtCore import QTimer, QThread, pyqtSignal, Qt, QByteArray
+from PyQt5.QtCore import QTimer, QThread, pyqtSignal, QEventLoop
 from PyQt5.QtGui import QTextCursor
+
+from views.ssh_connection import CISCO_ERROR
 
 # Classe de thread pour l'injection de configuration
 class ConfigInjectionThread(QThread):
@@ -22,6 +22,7 @@ class ConfigInjectionThread(QThread):
         self.serial_connection = serial_connection
         self.config = config
         self.running = True
+        self.errors = 0
         
         # Paramètres optimisés fixes
         self.BATCH_SIZE = 5       # Nombre de commandes par lot
@@ -44,12 +45,12 @@ class ConfigInjectionThread(QThread):
                 
                 # Prendre un lot de commandes
                 batch = lines[i:i + self.BATCH_SIZE]
-                batch_buffer = QByteArray()
+                batch_buffer = b""
                 
                 # Préparer le lot en un seul buffer
                 for line in batch:
                     command = line + "\r\n"
-                    batch_buffer.append(command.encode())
+                    batch_buffer += command.encode()
                     self.line_injected.emit("command", f"{line}")
                     processed_lines += 1
                     
@@ -72,7 +73,10 @@ class ConfigInjectionThread(QThread):
             QThread.msleep(100)  # Attendre un peu plus pour la dernière lecture
             self.read_responses()
             
-            self.injection_complete.emit(True, "Configuration injectée avec succès.")
+            if self.errors:
+                self.injection_complete.emit(False, f"Injection terminée, mais {self.errors} commande(s) refusée(s). Consultez le journal.")
+            else:
+                self.injection_complete.emit(True, "Configuration injectée avec succès.")
         except Exception as e:
             self.injection_complete.emit(False, f"Erreur lors de l'injection: {str(e)}")
 
@@ -85,6 +89,7 @@ class ConfigInjectionThread(QThread):
                 if response:
                     decoded_response = response.decode(errors='ignore').strip()
                     if decoded_response:  # N'envoyer que les réponses non vides
+                        self.errors += len(CISCO_ERROR.findall(decoded_response))
                         # Limiter l'affichage des réponses trop longues
                         if len(decoded_response) > 200:
                             decoded_response = decoded_response[:200] + "... (tronqué)"
@@ -232,18 +237,9 @@ class SerialConnection(QWidget):
         main_layout.addWidget(self.inject_config_button)
         
         # Console status label
-        self.status_label = QLabel("Status: Déconnecté")
+        self.status_label = QLabel("Statut : déconnecté")
         self.status_label.setMinimumHeight(30)
         main_layout.addWidget(self.status_label)
-        
-        # Configure le layout principal
-        self.setLayout(main_layout)
-        self.setMinimumSize(500, 600)
-        
-        # Timer pour mettre à jour l'interface
-        self.timer = QTimer()
-        self.timer.timeout.connect(self.update_log)
-        self.timer.start(50)  # Mise à jour toutes les 50ms pour plus de réactivité
         
         # Initialisation
         self.refresh_ports()
@@ -272,7 +268,26 @@ class SerialConnection(QWidget):
         else:
             self.log("Aucun port COM détecté", "error")
 
+    def wait(self, ms):
+        """Attend sans figer l'interface"""
+        loop = QEventLoop()
+        QTimer.singleShot(ms, loop.quit)
+        loop.exec_()
+
     def connect(self):
+        # L'interface reste active pendant les attentes : bloquer ce qui utiliserait le port
+        buttons = (self.connect_button, self.disconnect_button, self.inject_config_button)
+        for button in buttons:
+            button.setEnabled(False)
+        try:
+            self.open_port()
+        finally:
+            for button in buttons:
+                button.setEnabled(True)
+            connected = self.serial_connection and self.serial_connection.is_open
+            self.status_label.setText("Statut : connecté" if connected else "Statut : déconnecté")
+
+    def open_port(self):
         port_data = self.port_combo.currentData()
         if not port_data:
             self.log("Aucun port COM sélectionné", "error")
@@ -290,17 +305,20 @@ class SerialConnection(QWidget):
         self.log(f"Connexion sur le port {port} à {baudrate} bauds...")
         
         try:
+            if self.serial_connection:
+                self.serial_connection.close()
             # Utiliser un timeout plus court pour améliorer la réactivité
             self.serial_connection = serial.Serial(port, baudrate, timeout=0.5)
             # Augmenter les tailles de buffer pour une meilleure performance
-            self.serial_connection.set_buffer_size(rx_size=8192, tx_size=8192)
+            if hasattr(self.serial_connection, "set_buffer_size"):  # Windows uniquement
+                self.serial_connection.set_buffer_size(rx_size=8192, tx_size=8192)
             self.log("Connexion série réussie", "success")
             
             # Réinitialiser l'état d'authentification
             self.is_authenticated = False
             
             # Attendre que l'équipement envoie un prompt initial
-            time.sleep(1.0)
+            self.wait(1000)
             initial_prompt = ""
             if self.serial_connection.in_waiting:
                 initial_prompt = self.serial_connection.read(self.serial_connection.in_waiting).decode(errors='ignore')
@@ -344,7 +362,7 @@ class SerialConnection(QWidget):
         
         # Envoyer un retour chariot pour déclencher une réponse
         self.serial_connection.write("\r\n".encode())
-        time.sleep(0.5)
+        self.wait(500)
         
         # Lire la réponse
         response = ""
@@ -369,7 +387,7 @@ class SerialConnection(QWidget):
     def authenticate(self, username, password):
         """Méthode séparée pour l'authentification avec vérification du résultat"""
         self.log(f"Authentification avec l'identifiant: {username}")
-        time.sleep(0.5)
+        self.wait(500)
         
         # Lire le prompt actuel
         prompt = ""
@@ -381,7 +399,7 @@ class SerialConnection(QWidget):
         # Envoyer l'identifiant
         self.serial_connection.write((username + "\r\n").encode())
         self.log("Envoi de l'identifiant", "command")
-        time.sleep(0.5)
+        self.wait(500)
         
         # Lire la réponse après l'identifiant
         id_response = ""
@@ -403,7 +421,7 @@ class SerialConnection(QWidget):
         # Certains équipements demandent un mot de passe sans afficher de prompt
         self.serial_connection.write((password + "\r\n").encode())
         self.log("Envoi du mot de passe", "command")
-        time.sleep(1.0)
+        self.wait(1000)
         
         # Lire la réponse après le mot de passe
         auth_response = ""
@@ -446,6 +464,7 @@ class SerialConnection(QWidget):
                 self.log("Déconnexion série réussie", "success")
                 self.serial_connection = None
                 self.is_authenticated = False  # Réinitialiser l'état d'authentification
+                self.status_label.setText("Statut : déconnecté")
             except Exception as e:
                 self.log(f"Erreur lors de la déconnexion : {str(e)}", "error")
         else:
@@ -456,12 +475,9 @@ class SerialConnection(QWidget):
         Inject configuration via Serial connection. 
         If config is None, prompt the user to select a configuration file.
         """
-        # Update status label when starting file selection
-        self.status_label.setText("Status: Sélection du fichier de configuration...")
-        
         if not self.serial_connection or not self.serial_connection.is_open:
             QMessageBox.critical(self, "Erreur", "Veuillez d'abord vous connecter.")
-            self.status_label.setText("Status: Erreur - Aucune connexion")
+            self.status_label.setText("Statut : erreur - Aucune connexion")
             return
             
         # Vérifier si une injection est déjà en cours
@@ -497,7 +513,7 @@ class SerialConnection(QWidget):
             # Si l'utilisateur annule, sortir de la méthode
             if not file_path:
                 self.log("Sélection de fichier annulée", "warning")
-                self.status_label.setText("Status: Sélection annulée")
+                self.status_label.setText("Statut : sélection annulée")
                 return
                 
             # Lire le contenu du fichier
@@ -505,22 +521,22 @@ class SerialConnection(QWidget):
                 with open(file_path, 'r', encoding='utf-8') as file:
                     config = file.read()
                 self.log(f"Fichier de configuration chargé: {file_path}", "success")
-                self.status_label.setText(f"Status: Fichier chargé - {os.path.basename(file_path)}")
+                self.status_label.setText(f"Statut : fichier chargé - {os.path.basename(file_path)}")
             except Exception as e:
                 self.log(f"Erreur lors de la lecture du fichier: {str(e)}", "error")
-                self.status_label.setText("Status: Erreur de lecture")
+                self.status_label.setText("Statut : erreur de lecture")
                 QMessageBox.critical(self, "Erreur de lecture", f"Impossible de lire le fichier de configuration:\n{str(e)}")
                 return
         elif not isinstance(config, str):
             # Si config n'est pas None, pas un booléen, pas une chaîne vide, mais pas une chaîne non plus
             self.log("Type de configuration non pris en charge", "error")
-            self.status_label.setText("Status: Erreur - Type invalide")
+            self.status_label.setText("Statut : erreur - Type invalide")
             QMessageBox.critical(self, "Erreur de type", "Le type de configuration fourni n'est pas pris en charge.")
             return
             
         # Démarrage de l'injection
         self.log("Démarrage de l'injection de configuration optimisée...", "info")
-        self.status_label.setText("Status: Injection en cours...")
+        self.status_label.setText("Statut : injection en cours...")
         
         # Réinitialiser la barre de progression
         self.progress_bar.setValue(0)
@@ -555,8 +571,7 @@ class SerialConnection(QWidget):
         self.disconnect_button.setEnabled(True)
         self.stop_injection_button.setEnabled(False)
         
-        # Compléter la barre de progression
-        self.progress_bar.setValue(100)
+        self.status_label.setText("Statut : injection terminée" if success else "Statut : injection en erreur")
         
         # Ajouter le message final
         if success:
@@ -579,64 +594,9 @@ class SerialConnection(QWidget):
         if self.injection_thread and self.injection_thread.isRunning():
             self.log("Arrêt de l'injection en cours...", "info")
             self.injection_thread.stop()
-            self.injection_thread.wait(1000)  # Réduit de 2000ms à 1000ms
-            
-            # Si le thread est toujours en cours après délai
-            if self.injection_thread.isRunning():
-                self.log("Arrêt forcé du thread...", "error")
-                self.injection_thread.terminate()
-                
-            self.connect_button.setEnabled(True)
-            self.disconnect_button.setEnabled(True)
+            # Le thread finit sa commande puis émet injection_complete, qui réactive les boutons
             self.stop_injection_button.setEnabled(False)
 
-    def update_log(self):
-        # Cette méthode est appelée régulièrement par le timer
-        QApplication.processEvents()
-
-    def injectConsoleConfig(self):
-        """Open a file dialog to select a configuration file and inject it via the console"""
-        file_name, _ = QFileDialog.getOpenFileName(
-            self, 
-            "Sélectionner un fichier de configuration", 
-            "", 
-            "Fichiers texte (*.txt);;Fichiers de configuration (*.cfg);;Tous les fichiers (*.*)"
-        )
-        
-        if file_name:
-            try:
-                with open(file_name, "r", encoding="utf-8") as f:
-                    config = f.read()
-                # Use our existing inject_configuration method
-                self.inject_configuration(config)
-                QMessageBox.information(self, "Succès", "Configuration injectée avec succès via la console.")
-            except Exception as e:
-                QMessageBox.warning(self, "Erreur", f"Erreur lors de l'injection : {e}")
-    
-    @classmethod
-    def create_console_page(cls, parent=None):
-        """Factory method to create a fully configured console page with back button"""
-        # Create a container widget for the page
-        page = QWidget(parent)
-        layout = QVBoxLayout(page)
-        
-        # Create back button at the top
-        back_button = QPushButton("Retour")
-        back_button.setObjectName("backToHomeFromConsoleButton")
-        back_button.setMinimumHeight(40)
-        layout.addWidget(back_button)
-        
-        # Create serial connection instance
-        serial_connection = cls(parent)
-        layout.addWidget(serial_connection)
-        
-        # Store the back button as an attribute of the page for easy access
-        page.backToHomeFromConsoleButton = back_button
-        # Store the serial connection as an attribute of the page
-        page.serialConnection = serial_connection
-        
-        return page
-    
     def getBackButton(self):
         """Returns the back button if it exists"""
         if hasattr(self, 'backToHomeButton'):

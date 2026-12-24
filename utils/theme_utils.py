@@ -1,12 +1,9 @@
 import platform
 from PyQt5.QtGui import QPalette, QColor, QFont
-from PyQt5.QtCore import Qt
 
 def apply_dark_theme(app):
     """Applique un thème sombre moderne à l'application avec effets visuels améliorés"""
     app.setStyle("Fusion")
-    app.setAttribute(Qt.AA_EnableHighDpiScaling)
-    app.setAttribute(Qt.AA_UseHighDpiPixmaps)
     
     # Police moderne - utilisez une police système standard
     if platform.system() == "Windows":
