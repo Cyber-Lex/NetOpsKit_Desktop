@@ -4,7 +4,7 @@ from PyQt5.QtWidgets import QApplication, QMessageBox, QScrollArea, QStackedWidg
 from ui.titlebar import TitleBar
 from ui.widgets import button
 from utils.file_utils import get_data_path
-from utils.theme_utils import ACCENTS, accent_style, port_icon
+from utils.theme_utils import ACCENTS, accent_style, tool_icon
 from views.config_base import BaseConfigWidget
 from views.config_generator_cme import CMEConfigWidget
 from views.generateur import GenerateurConfigWidget
@@ -59,7 +59,7 @@ class MainWindow(QWidget):
             scroll.setWidgetResizable(True)
             tool.setObjectName("scrollPage")
             scroll.setWidget(tool)
-            self.tabs.addTab(scroll, port_icon(name), name)
+            self.tabs.addTab(scroll, tool_icon(name), name)
         self.tabs.currentChanged.connect(self.color_tab)
         self.color_tab()
 

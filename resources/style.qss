@@ -15,10 +15,11 @@ TitleBar { background: #1a1c17; }
 QScrollArea, QScrollArea > QWidget > QWidget#scrollPage { background: transparent; border: none; }
 
 /* Accueil */
-#homeTitle { font-family: TITLE_FONT; font-size: 46px; }
-#patchPanel { background: #1a1c17; border: 1px solid #474b3d; }
+#homeTitle { font-family: TITLE_FONT; font-size: 38px; }
+#patchPanel { background: #1a1c17; border: 1px solid #474b3d; border-radius: 4px; }
 #patchPanel QLabel { color: #b1b3a2; padding-right: 22px; }
-#patchPanel QToolButton { background: #2c2f27; border: 1px solid #474b3d; border-radius: 2px; padding: 8px 2px 6px 2px; }
+#patchPanel QToolButton { background: #2c2f27; border: 1px solid #474b3d; border-radius: 4px; padding: 10px 2px 8px 2px; }
+#patchPanel QToolButton:hover { background: #3b3f33; }
 #patchPanel QToolButton:pressed { background: #1a1c17; }
 
 /* Groupes : un titre sur un trait, sans boîte */
