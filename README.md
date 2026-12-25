@@ -10,6 +10,7 @@
   <img src="https://img.shields.io/badge/Python-3.9+-3776AB?style=for-the-badge&logo=python&logoColor=white&labelColor=30363d" alt="Python 3.9 ou plus">
   <img src="https://img.shields.io/badge/Interface-PyQt5-41CD52?style=for-the-badge&logo=qt&logoColor=white&labelColor=30363d" alt="Interface PyQt5">
   <img src="https://img.shields.io/badge/Équipements-Cisco_·_Stormshield-1BA0D7?style=for-the-badge&labelColor=30363d" alt="Équipements Cisco et Stormshield">
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/Licence-NC--PAY--ATTR_v1.0-orange?style=for-the-badge&labelColor=30363d" alt="Licence NC-PAY-ATTR v1.0"></a>
 </div>
 
 <br>
@@ -25,8 +26,8 @@
 **macOS / Linux**
 
 ```bash
-git clone <adresse-du-depot> NetOpsKit
-cd NetOpsKit
+git clone https://github.com/Cyber-Lex/NetOpsKit_Desktop.git
+cd NetOpsKit_Desktop
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -36,8 +37,8 @@ python main.py
 **Windows (PowerShell)**
 
 ```powershell
-git clone <adresse-du-depot> NetOpsKit
-cd NetOpsKit
+git clone https://github.com/Cyber-Lex/NetOpsKit_Desktop.git
+cd NetOpsKit_Desktop
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -99,7 +100,7 @@ flowchart LR
 ```
 
 ```text
-NetOpsKit/
+NetOpsKit_Desktop/
 ├── main.py             Point d'entrée
 ├── services/           Traitements réseau, sans interface
 │   ├── config_injection.py   Injection par SSH ou console
@@ -148,7 +149,18 @@ python compileur.py   # Produit dist/NetOpsKit.exe
 
 ## Avertissement
 
-La réinitialisation efface la configuration de l'équipement, et la mise à jour IOS le redémarre. N'utilisez NetOpsKit que sur des équipements que vous êtes autorisé à administrer, et testez d'abord hors production. Les auteurs ne sont pas responsables des dommages liés à son usage.
+La réinitialisation efface la configuration de l'équipement, et la mise à jour IOS le redémarre. N'utilisez NetOpsKit que sur des équipements que vous êtes autorisé à administrer, et testez d'abord hors production. L'auteur n'est pas responsable des dommages liés à son usage.
+
+---
+
+## Licence
+
+© 2025-2026 CyberLex. Projet distribué sous licence [NC-PAY-ATTR v1.0](LICENSE.md) :
+
+- l'usage non commercial est gratuit, avec attribution obligatoire ;
+- tout usage commercial ou professionnel demande une licence payante.
+
+Contact : [project-github@proton.me](mailto:project-github@proton.me)
 
 ---
 

@@ -16,7 +16,7 @@ def main():
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
     app = QApplication(sys.argv)
     app.setApplicationName("NetOpsKit")
-    app.setOrganizationName("Varez Network")
+    app.setOrganizationName("CyberLex")
     replace_system_dialogs()
     try:
         apply_dark_theme(app)
