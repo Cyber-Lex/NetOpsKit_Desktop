@@ -1,9 +1,11 @@
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit, QPushButton,
-    QTextEdit, QMessageBox, QFileDialog, QLabel, QFrame, QApplication, QTabWidget,
-    QComboBox, QCheckBox, QGroupBox
+    QTextEdit, QMessageBox, QFileDialog, QLabel, QApplication, QTabWidget, QComboBox,
+    QCheckBox, QGroupBox
 )
 from PyQt5.QtCore import QSettings
+
+from utils.theme_utils import side_by_side
 import jinja2
 from datetime import datetime
 
@@ -17,12 +19,14 @@ class BaseConfigWidget(QWidget):
     def initUI(self):
         # Layout principal moderne avec marges et espacements
         main_layout = QVBoxLayout(self)
-        main_layout.setSpacing(15)
-        main_layout.setContentsMargins(20, 20, 20, 20)
+        main_layout.setContentsMargins(4, 8, 4, 4)
+        form = QWidget()
+        form_layout = QVBoxLayout(form)
+        form_layout.setContentsMargins(0, 0, 0, 0)
 
         # Création des onglets pour organiser l'interface
         self.tab_widget = QTabWidget()
-        main_layout.addWidget(self.tab_widget)
+        form_layout.addWidget(self.tab_widget)
 
         # Premier onglet : Configuration de base
         basic_tab = QWidget()
@@ -54,6 +58,7 @@ class BaseConfigWidget(QWidget):
         self.rsa_label_line = self.create_input_field("RSA Label :", auth_layout, tooltip="Saisissez le label RSA")
         
         basic_layout.addWidget(auth_group)
+        basic_layout.addStretch()
 
         # Onglet avancé
         # Paramètres de sécurité
@@ -89,31 +94,25 @@ class BaseConfigWidget(QWidget):
         
         advanced_layout.addWidget(banner_group)
         
-        # Séparateur moderne
-        separator = QFrame()
-        separator.setFrameShape(QFrame.HLine)
-        separator.setFrameShadow(QFrame.Sunken)
-        separator.setObjectName("separator")
-        main_layout.addWidget(separator)
-
         # Boutons d'action
         action_layout = QHBoxLayout()
         
-        self.generate_button = QPushButton("Générer la Configuration")
+        self.generate_button = QPushButton("Générer la configuration")
         self.generate_button.setObjectName("generateButton")
         self.generate_button.clicked.connect(self.generate_config)
         action_layout.addWidget(self.generate_button)
         action_layout.addStretch()
         
-        main_layout.addLayout(action_layout)
+        form_layout.addLayout(action_layout)
 
         # Zone d'affichage de la configuration générée avec animation
-        result_group = QGroupBox("Configuration Générée")
+        result_group = QGroupBox("Configuration générée")
         result_layout = QVBoxLayout(result_group)
         
         self.result_text = QTextEdit()
         self.result_text.setReadOnly(True)
         self.result_text.setObjectName("resultText")
+        self.result_text.setPlaceholderText("La configuration générée s'affichera ici.")
         result_layout.addWidget(self.result_text)
         
         # Boutons d'actions pour la configuration générée
@@ -136,7 +135,7 @@ class BaseConfigWidget(QWidget):
         result_actions.addStretch()
         
         result_layout.addLayout(result_actions)
-        main_layout.addWidget(result_group)
+        main_layout.addWidget(side_by_side(form, result_group), 1)
         
         # Barre de statut
         self.status_bar = QLabel("Prêt")

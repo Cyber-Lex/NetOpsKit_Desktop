@@ -4,8 +4,9 @@ import paramiko
 import re
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
                             QLabel, QPushButton, QLineEdit, QProgressBar, QTextEdit, 
-                            QFileDialog, QMessageBox, QGroupBox, QDialog, QDialogButtonBox)
+                            QFileDialog, QMessageBox, QGroupBox, QDialog, QDialogButtonBox, QFormLayout)
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, pyqtSlot, QObject
+from utils.theme_utils import side_by_side
 
 class ConfirmationDialog(QDialog):
     """Boîte de dialogue de confirmation personnalisée"""
@@ -442,68 +443,38 @@ class UpdateTab(QMainWindow):
         self.setGeometry(100, 100, 800, 600)
         
         # Widget principal
-        main_widget = QWidget()
-        main_layout = QVBoxLayout()
-        main_widget.setLayout(main_layout)
-        self.setCentralWidget(main_widget)
+        form = QWidget()
+        main_layout = QVBoxLayout(form)
+        main_layout.setContentsMargins(0, 0, 0, 0)
         
         # Groupe de connexion
         connection_group = QGroupBox("Paramètres de connexion")
-        connection_layout = QVBoxLayout()
-        
-        # Adresse IP
-        ip_layout = QHBoxLayout()
-        ip_label = QLabel("Adresse IP de l'équipement:")
+        connection_layout = QFormLayout()
         self.ip_input = QLineEdit()
-        ip_layout.addWidget(ip_label)
-        ip_layout.addWidget(self.ip_input)
-        connection_layout.addLayout(ip_layout)
-        
-        # Identifiants
-        creds_layout = QHBoxLayout()
-        username_label = QLabel("Nom d'utilisateur:")
         self.username_input = QLineEdit()
-        password_label = QLabel("Mot de passe:")
         self.password_input = QLineEdit()
         self.password_input.setEchoMode(QLineEdit.Password)
-        enable_label = QLabel("Mot de passe enable:")
         self.enable_input = QLineEdit()
         self.enable_input.setEchoMode(QLineEdit.Password)
-        
-        creds_layout.addWidget(username_label)
-        creds_layout.addWidget(self.username_input)
-        creds_layout.addWidget(password_label)
-        creds_layout.addWidget(self.password_input)
-        creds_layout.addWidget(enable_label)
-        creds_layout.addWidget(self.enable_input)
-        connection_layout.addLayout(creds_layout)
-        
+        connection_layout.addRow("Adresse IP de l'équipement :", self.ip_input)
+        connection_layout.addRow("Nom d'utilisateur :", self.username_input)
+        connection_layout.addRow("Mot de passe :", self.password_input)
+        connection_layout.addRow("Mot de passe enable :", self.enable_input)
         connection_group.setLayout(connection_layout)
         main_layout.addWidget(connection_group)
         
         # Groupe TFTP
         tftp_group = QGroupBox("Paramètres TFTP")
-        tftp_layout = QVBoxLayout()
-        
-        # Serveur TFTP
-        tftp_server_layout = QHBoxLayout()
-        tftp_server_label = QLabel("Adresse IP du serveur TFTP:")
+        tftp_layout = QFormLayout()
         self.tftp_server_input = QLineEdit()
-        tftp_server_layout.addWidget(tftp_server_label)
-        tftp_server_layout.addWidget(self.tftp_server_input)
-        tftp_layout.addLayout(tftp_server_layout)
-        
-        # Fichier IOS
-        ios_file_layout = QHBoxLayout()
-        ios_file_label = QLabel("Fichier IOS:")
+        tftp_layout.addRow("Adresse IP du serveur TFTP :", self.tftp_server_input)
         self.ios_file_input = QLineEdit()
         browse_button = QPushButton("Parcourir")
         browse_button.clicked.connect(self.browse_ios_file)
-        ios_file_layout.addWidget(ios_file_label)
+        ios_file_layout = QHBoxLayout()
         ios_file_layout.addWidget(self.ios_file_input)
         ios_file_layout.addWidget(browse_button)
-        tftp_layout.addLayout(ios_file_layout)
-        
+        tftp_layout.addRow("Fichier IOS :", ios_file_layout)
         tftp_group.setLayout(tftp_layout)
         main_layout.addWidget(tftp_group)
         
@@ -520,7 +491,7 @@ class UpdateTab(QMainWindow):
         
         # Barre de progression
         progress_layout = QHBoxLayout()
-        progress_label = QLabel("Progression:")
+        progress_label = QLabel("Progression :")
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         progress_layout.addWidget(progress_label)
@@ -528,12 +499,11 @@ class UpdateTab(QMainWindow):
         main_layout.addLayout(progress_layout)
         
         # Zone de log
-        log_label = QLabel("Journal d'opérations:")
         self.log_text = QTextEdit()
         self.log_text.setObjectName("logArea")
         self.log_text.setReadOnly(True)
-        main_layout.addWidget(log_label)
-        main_layout.addWidget(self.log_text)
+        log_group = QGroupBox("Journal d'opérations")
+        QVBoxLayout(log_group).addWidget(self.log_text)
         
         # Boutons d'action
         button_layout = QHBoxLayout()
@@ -556,6 +526,10 @@ class UpdateTab(QMainWindow):
         button_layout.addWidget(self.stop_button)
         button_layout.addStretch()
         main_layout.addLayout(button_layout)
+        main_layout.addStretch()
+        main_widget = QWidget()
+        QVBoxLayout(main_widget).addWidget(side_by_side(form, log_group))
+        self.setCentralWidget(main_widget)
         
         # Remplir avec des valeurs par défaut
         self.ip_input.setText("192.168.1.1")

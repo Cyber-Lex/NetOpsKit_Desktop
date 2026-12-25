@@ -350,28 +350,28 @@ class TFTPServerWidget(QWidget):
         self.browse_button = QPushButton("Parcourir...")
         root_layout.addWidget(self.root_dir_edit)
         root_layout.addWidget(self.browse_button)
-        config_layout.addRow("Répertoire racine:", root_layout)
+        config_layout.addRow("Répertoire racine :", root_layout)
 
         # Port
         self.port_spin = QSpinBox()
         self.port_spin.setRange(1, 65535)
         self.port_spin.setValue(69)
         self.port_spin.setToolTip("Port standard TFTP: 69 (requiert admin) ou utilisez un port > 1024.")
-        config_layout.addRow("Port:", self.port_spin)
+        config_layout.addRow("Port :", self.port_spin)
 
         # Interface réseau
         self.interface_combo = QComboBox()
         self.interface_combo.setToolTip("Sélectionnez l'interface réseau à utiliser")
-        config_layout.addRow("Interface réseau:", self.interface_combo)
+        config_layout.addRow("Interface réseau :", self.interface_combo)
 
         # Adresse IP locale
         self.ip_label = QLabel("0.0.0.0")
-        config_layout.addRow("Adresse IP locale:", self.ip_label)
+        config_layout.addRow("Adresse IP locale :", self.ip_label)
 
         # Statut du serveur
         self.status_label = QLabel("Arrêté")
         set_state(self.status_label, "idle")
-        config_layout.addRow("Statut:", self.status_label)
+        config_layout.addRow("Statut :", self.status_label)
 
         config_group.setLayout(config_layout)
         main_layout.addWidget(config_group)

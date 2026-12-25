@@ -504,7 +504,7 @@ class HostLogWidget(QWidget):
         
         # Partie recherche
         search_layout = QHBoxLayout()
-        search_label = QLabel("Recherche:")
+        search_label = QLabel("Recherche :")
         self.search_host = QLineEdit()
         self.search_host.setPlaceholderText("Rechercher un hôte...")
         self.search_host.textChanged.connect(self.filterHosts)
@@ -534,7 +534,7 @@ class HostLogWidget(QWidget):
         
         # Affichage du dossier de sauvegarde actuel
         self.save_dir_layout = QHBoxLayout()
-        self.save_dir_layout.addWidget(QLabel("Dossier de sauvegarde:"))
+        self.save_dir_layout.addWidget(QLabel("Dossier de sauvegarde :"))
         self.save_dir_label = QLabel(self.config.log_directory)
         self.save_dir_layout.addWidget(self.save_dir_label, 1)
         
@@ -926,7 +926,7 @@ class SyslogServerGUI(QMainWindow):
         config_layout.setContentsMargins(4, 8, 4, 8)
 
         # Groupe Contrôle du Serveur
-        server_controls = QGroupBox("Contrôle du Serveur")
+        server_controls = QGroupBox("Contrôle du serveur")
         server_controls.setObjectName("sectionGroup")
         server_controls_layout = QHBoxLayout(server_controls)
         self.start_button = QPushButton("Démarrer")
@@ -936,37 +936,16 @@ class SyslogServerGUI(QMainWindow):
         self.stop_button.setEnabled(False)
         server_controls_layout.addWidget(self.start_button)
         server_controls_layout.addWidget(self.stop_button)
-        server_controls_layout.addStretch()
-        config_layout.addWidget(server_controls)
 
-        # Groupe État du Serveur
-        status_group = QGroupBox("État du Serveur")
-        status_group.setObjectName("sectionGroup")
-        status_layout = QHBoxLayout(status_group)
         self.status_label = QLabel("En attente")
         set_state(self.status_label, "idle")
-        status_layout.addWidget(self.status_label)
-        config_layout.addWidget(status_group)
-
-        # Groupe Statistiques en temps réel
-        stats_group = QGroupBox("Statistiques")
-        stats_group.setObjectName("sectionGroup")
-        stats_layout = QHBoxLayout(stats_group)
         self.msg_count_label = QLabel("Messages: 0")
         self.msg_rate_label = QLabel("Débit: 0/s")
-        stats_layout.addWidget(self.msg_count_label)
-        stats_layout.addWidget(self.msg_rate_label)
-        config_layout.addWidget(stats_group)
-
-        # Groupe Log d'application
-        log_group = QGroupBox("Log d'application")
-        log_group.setObjectName("sectionGroup")
-        log_layout = QVBoxLayout(log_group)
-        self.log_text = QTextBrowser()
-        self.log_text.setMaximumHeight(100)
-        self.log_text.setObjectName("logArea")
-        log_layout.addWidget(self.log_text)
-        config_layout.addWidget(log_group)
+        for label in (self.status_label, self.msg_count_label, self.msg_rate_label):
+            server_controls_layout.addSpacing(16)
+            server_controls_layout.addWidget(label)
+        server_controls_layout.addStretch()
+        config_layout.addWidget(server_controls)
 
         # Configuration réseau (dans le même onglet)
         network_group = self.createNetworkGroup()
@@ -976,11 +955,18 @@ class SyslogServerGUI(QMainWindow):
         advanced_group = self.createAdvancedGroup()
         config_layout.addWidget(advanced_group)
 
-        config_layout.addStretch()
+        # Groupe Log d'application
+        log_group = QGroupBox("Log d'application")
+        log_group.setObjectName("sectionGroup")
+        log_layout = QVBoxLayout(log_group)
+        self.log_text = QTextBrowser()
+        self.log_text.setObjectName("logArea")
+        log_layout.addWidget(self.log_text)
+        config_layout.addWidget(log_group, 1)
         self.tab_widget.addTab(config_widget, "Configuration")
 
     def createNetworkGroup(self):
-        group = QGroupBox("Configuration Réseau")
+        group = QGroupBox("Configuration réseau")
         group.setObjectName("sectionGroup")
         layout = QFormLayout(group)
         self.host_combo = QComboBox()
@@ -995,12 +981,12 @@ class SyslogServerGUI(QMainWindow):
                     for addr in addrs[netifaces.AF_INET]:
                         self.host_combo.addItem(f"{iface} - {addr['addr']}", addr['addr'])
         self.host_combo.setCurrentIndex(max(0, self.host_combo.findData(self.config.host)))
-        layout.addRow("Interface:", self.host_combo)
-        layout.addRow("Port:", self.port_spin)
+        layout.addRow("Interface :", self.host_combo)
+        layout.addRow("Port :", self.port_spin)
         return group
 
     def createAdvancedGroup(self):
-        group = QGroupBox("Options Avancées")
+        group = QGroupBox("Options avancées")
         group.setObjectName("sectionGroup")
         layout = QVBoxLayout(group)
         self.auto_start_check = QCheckBox("Démarrage automatique")
@@ -1020,7 +1006,7 @@ class SyslogServerGUI(QMainWindow):
         
         # Ajout de la liste déroulante des équipements actifs
         filter_layout = QHBoxLayout()
-        filter_label = QLabel("Filtrer par équipement:")
+        filter_label = QLabel("Filtrer par équipement :")
         self.host_filter_combo = QComboBox()
         self.host_filter_combo.addItem("Tous les équipements")
         self.host_filter_combo.setMinimumWidth(200)

@@ -178,9 +178,9 @@ class HomePage(QMainWindow):
         
         # Icons avec cache
         icon_files = {
-            "configGenerationButton": "generer.png",
-            "sshConnectionButton": "ssh.png",
-            "consoleConnectionButton": "console.png"
+            "configGenerationButton": "icons/configuration.svg",
+            "sshConnectionButton": "icons/ssh.svg",
+            "consoleConnectionButton": "icons/console.svg"
         }
         
         for button_name, icon_file in icon_files.items():

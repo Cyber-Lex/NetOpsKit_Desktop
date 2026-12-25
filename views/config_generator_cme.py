@@ -5,10 +5,12 @@ from datetime import datetime
 
 from PyQt5.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QFormLayout, QLineEdit, QPushButton,
-    QTextEdit, QMessageBox, QFileDialog, QComboBox, QLabel, QTabWidget, QHBoxLayout
+    QTextEdit, QMessageBox, QFileDialog, QComboBox, QLabel, QTabWidget, QHBoxLayout, QGroupBox
 )
-from PyQt5.QtCore import QRegExp
+from PyQt5.QtCore import QRegExp, Qt
 from PyQt5.QtGui import QRegExpValidator
+
+from utils.theme_utils import side_by_side
 import jinja2
 
 ##############################
@@ -293,10 +295,16 @@ class CMEConfigWidget(QMainWindow):
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         main_layout = QVBoxLayout(central_widget)
+        main_layout.setContentsMargins(4, 8, 4, 4)
+        form = QWidget()
+        form_layout = QVBoxLayout(form)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        result_group = QGroupBox("Configuration générée")
+        result_layout = QVBoxLayout(result_group)
         
         self.tabs = QTabWidget()
         self.tabs.setObjectName("cmeTabWidget")
-        main_layout.addWidget(self.tabs)
+        form_layout.addWidget(self.tabs)
         
         self.telephony_tab = QWidget()
         self.initTelephonyTab()
@@ -319,21 +327,23 @@ class CMEConfigWidget(QMainWindow):
         self.generate_button.setObjectName("generateButton")
         button_layout.addWidget(self.generate_button)
         
-        self.save_button = QPushButton("Sauvegarder la configuration")
+        self.save_button = QPushButton("Sauvegarder")
         self.save_button.setObjectName("saveButton")
-        button_layout.addWidget(self.save_button)
         
         self.clear_form_button = QPushButton("Effacer")
         self.clear_form_button.setObjectName("clearButton")
         button_layout.addWidget(self.clear_form_button)
         button_layout.addStretch()
         
-        main_layout.addLayout(button_layout)
+        form_layout.addLayout(button_layout)
         
         self.result_text = QTextEdit()
         self.result_text.setReadOnly(True)
         self.result_text.setObjectName("resultText")
-        main_layout.addWidget(self.result_text)
+        self.result_text.setPlaceholderText("La configuration générée s'affichera ici.")
+        result_layout.addWidget(self.result_text)
+        result_layout.addWidget(self.save_button, 0, Qt.AlignLeft)
+        main_layout.addWidget(side_by_side(form, result_group))
         
         self.generate_button.clicked.connect(self.generateConfig)
         self.save_button.clicked.connect(self.saveConfig)
@@ -348,37 +358,37 @@ class CMEConfigWidget(QMainWindow):
         self.loopback_interface_edit = QLineEdit()
         self.loopback_interface_edit.setValidator(ip_validator)
         self.loopback_interface_edit.setPlaceholderText("Mettre IP attendu de la lauzette")
-        layout.addRow(QLabel("Interface Loopback:"), self.loopback_interface_edit)
+        layout.addRow(QLabel("Interface Loopback :"), self.loopback_interface_edit)
         
         self.source_address_edit = QLineEdit()
         self.source_address_edit.setValidator(ip_validator)
         self.source_address_edit.setPlaceholderText("LoopBack")
-        layout.addRow(QLabel("Interface Source:"), self.source_address_edit)
+        layout.addRow(QLabel("Interface Source :"), self.source_address_edit)
         
         self.ntp_server_edit = QLineEdit()
         self.ntp_server_edit.setValidator(ip_validator)
         self.ntp_server_edit.setPlaceholderText("LoopBack")
-        layout.addRow(QLabel("NTP Server:"), self.ntp_server_edit)
+        layout.addRow(QLabel("NTP Server :"), self.ntp_server_edit)
 
         self.translation_value_edit = QLineEdit()
         self.translation_value_edit.setPlaceholderText("861105")
-        layout.addRow(QLabel("Translation Numérotation:"), self.translation_value_edit)
+        layout.addRow(QLabel("Translation Numérotation :"), self.translation_value_edit)
         
         self.max_dn_edit = QLineEdit()
         self.max_dn_edit.setPlaceholderText("10")
-        layout.addRow(QLabel("Max DN:"), self.max_dn_edit)
+        layout.addRow(QLabel("Max DN :"), self.max_dn_edit)
         
         self.max_pool_edit = QLineEdit()
         self.max_pool_edit.setPlaceholderText("5")
-        layout.addRow(QLabel("Max Pool:"), self.max_pool_edit)
+        layout.addRow(QLabel("Max Pool :"), self.max_pool_edit)
         
         self.numbering_start_edit = QLineEdit()
         self.numbering_start_edit.setPlaceholderText("2000")
-        layout.addRow(QLabel("Numérotation commence par:"), self.numbering_start_edit)
+        layout.addRow(QLabel("Numérotation commence par :"), self.numbering_start_edit)
         
         self.pool_mac_addresses_edit = QLineEdit()
         self.pool_mac_addresses_edit.setPlaceholderText("ex:AA:BB:CC:DD:EE:FF,11:22:33:44:55:66")
-        layout.addRow(QLabel("Pool MAC Addresses:"), self.pool_mac_addresses_edit)
+        layout.addRow(QLabel("Pool MAC Addresses :"), self.pool_mac_addresses_edit)
         
         self.telephony_tab.setLayout(layout)
     
@@ -388,26 +398,26 @@ class CMEConfigWidget(QMainWindow):
         
         self.dhcp_pool_name_edit = QLineEdit()
         self.dhcp_pool_name_edit.setPlaceholderText("VOICE")
-        layout.addRow(QLabel("DHCP Pool Name:"), self.dhcp_pool_name_edit)
+        layout.addRow(QLabel("DHCP Pool Name :"), self.dhcp_pool_name_edit)
         
         self.dhcp_network_edit = QLineEdit()
         self.dhcp_network_edit.setPlaceholderText("192.168.1.0 255.255.255.0")
-        layout.addRow(QLabel("DHCP Network:"), self.dhcp_network_edit)
+        layout.addRow(QLabel("DHCP Network :"), self.dhcp_network_edit)
         
         self.dhcp_default_router_edit = QLineEdit()
         self.dhcp_default_router_edit.setValidator(ip_validator)
         self.dhcp_default_router_edit.setPlaceholderText("192.168.1.254")
-        layout.addRow(QLabel("DHCP Default Router:"), self.dhcp_default_router_edit)
+        layout.addRow(QLabel("DHCP Default Router :"), self.dhcp_default_router_edit)
         
         self.dhcp_option150_edit = QLineEdit()
         self.dhcp_option150_edit.setValidator(ip_validator)
         self.dhcp_option150_edit.setPlaceholderText("LoopBack")
-        layout.addRow(QLabel("DHCP Option 150 IP:"), self.dhcp_option150_edit)
+        layout.addRow(QLabel("DHCP Option 150 IP :"), self.dhcp_option150_edit)
         
         self.dhcp_option42_edit = QLineEdit()
         self.dhcp_option42_edit.setValidator(ip_validator)
         self.dhcp_option42_edit.setPlaceholderText("LoopBack")
-        layout.addRow(QLabel("DHCP Option 42 IP:"), self.dhcp_option42_edit)
+        layout.addRow(QLabel("DHCP Option 42 IP :"), self.dhcp_option42_edit)
         
         self.network_tab.setLayout(layout)
     
@@ -416,19 +426,19 @@ class CMEConfigWidget(QMainWindow):
         
         self.dial_peer_sortant_edit = QLineEdit()
         self.dial_peer_sortant_edit.setPlaceholderText("100")
-        layout.addRow(QLabel("Dial Peer Sortant:"), self.dial_peer_sortant_edit)
+        layout.addRow(QLabel("Dial Peer Sortant :"), self.dial_peer_sortant_edit)
         
         self.dial_peer_entrant_edit = QLineEdit()
         self.dial_peer_entrant_edit.setPlaceholderText("101")
-        layout.addRow(QLabel("Dial Peer Entrant:"), self.dial_peer_entrant_edit)
+        layout.addRow(QLabel("Dial Peer Entrant :"), self.dial_peer_entrant_edit)
         
         self.destination_pattern_edit = QLineEdit()
         self.destination_pattern_edit.setPlaceholderText("Mettre 8")
-        layout.addRow(QLabel("Destination Pattern:"), self.destination_pattern_edit)
+        layout.addRow(QLabel("Destination Pattern :"), self.destination_pattern_edit)
         
         self.session_target_edit = QLineEdit()
         self.session_target_edit.setPlaceholderText("@IP de la Lauzette")
-        layout.addRow(QLabel("SIP distant:"), self.session_target_edit)
+        layout.addRow(QLabel("SIP distant :"), self.session_target_edit)
         
         self.dial_peer_tab.setLayout(layout)
     
@@ -440,12 +450,12 @@ class CMEConfigWidget(QMainWindow):
         self.firmware_phone_type_combo = QComboBox()
         self.firmware_phone_type_combo.addItems(CMEConfigData.FIRMWARE_OPTIONS.keys())
         self.firmware_phone_type_combo.currentTextChanged.connect(self.updateFirmwareFiles)
-        layout.addRow(QLabel("Type de Téléphone CISCO:"), self.firmware_phone_type_combo)
+        layout.addRow(QLabel("Type de Téléphone CISCO :"), self.firmware_phone_type_combo)
         
         self.tftp_server_ip_edit = QLineEdit()
         self.tftp_server_ip_edit.setValidator(ip_validator)
         self.tftp_server_ip_edit.setPlaceholderText("192.168.1.1")
-        layout.addRow(QLabel("TFTP Server IP:"), self.tftp_server_ip_edit)
+        layout.addRow(QLabel("TFTP Server IP :"), self.tftp_server_ip_edit)
         
         # Section firmware externe avec layout horizontal
         firmware_row_widget = QWidget()
@@ -461,12 +471,12 @@ class CMEConfigWidget(QMainWindow):
         browse_btn.clicked.connect(self.browseFirmwareFile)
         firmware_row_layout.addWidget(browse_btn)
         
-        layout.addRow(QLabel("Firmware externe:"), firmware_row_widget)
+        layout.addRow(QLabel("Firmware externe :"), firmware_row_widget)
         
         # Liste des fichiers firmware
         self.firmware_files_edit = QTextEdit()
         self.firmware_files_edit.setReadOnly(True)
-        layout.addRow(QLabel("Fichiers firmware requis:"), self.firmware_files_edit)
+        layout.addRow(QLabel("Fichiers firmware requis :"), self.firmware_files_edit)
         
         self.firmware_tab.setLayout(layout)
         

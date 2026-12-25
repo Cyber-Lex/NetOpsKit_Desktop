@@ -1,5 +1,7 @@
 import platform
-from PyQt5.QtGui import QPalette, QColor, QFont
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QPalette, QColor, QFont, QTextCharFormat, QTextCursor
+from PyQt5.QtWidgets import QSplitter
 
 from utils.file_utils import get_resource_path
 
@@ -33,3 +35,34 @@ def set_state(widget, state):
     widget.setProperty("state", state)
     widget.style().unpolish(widget)
     widget.style().polish(widget)
+
+
+LOG_COLORS = {"error": "#ff8f80", "warning": "#f0b95a", "success": "#5fd08a", "command": "#6db8f2", "response": "#9fb0bf"}
+
+
+def append_log(text_edit, message, level="info"):
+    """Ajoute une ligne colorée selon son niveau, sans défiler si l'utilisateur relit plus haut"""
+    scrollbar = text_edit.verticalScrollBar()
+    follow = scrollbar.value() >= scrollbar.maximum() - 10
+    text_format = QTextCharFormat()
+    text_format.setForeground(QColor(LOG_COLORS.get(level, "#e6ecf1")))
+    cursor = QTextCursor(text_edit.document())
+    cursor.movePosition(QTextCursor.End)
+    if not text_edit.document().isEmpty():
+        cursor.insertBlock()
+    cursor.insertText(message, text_format)
+    if follow:
+        scrollbar.setValue(scrollbar.maximum())
+
+
+def side_by_side(form, result):
+    """Formulaire à gauche, résultat à droite, séparation réglable à la souris"""
+    splitter = QSplitter(Qt.Horizontal)
+    splitter.setChildrenCollapsible(False)
+    splitter.setHandleWidth(16)
+    for widget, stretch in ((form, 3), (result, 2)):
+        splitter.addWidget(widget)
+        splitter.setStretchFactor(splitter.count() - 1, stretch)
+    result.setMinimumWidth(280)
+    splitter.setSizes([3000, 2000])
+    return splitter

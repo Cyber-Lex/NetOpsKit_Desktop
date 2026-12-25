@@ -1,15 +1,15 @@
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QFormLayout, QLineEdit, QPushButton, QTextEdit,
     QMessageBox, QFileDialog, QComboBox, QLabel, QListWidget, QListWidgetItem,
-    QHBoxLayout, QFrame, QApplication, QGroupBox, QTabWidget,
-    QCheckBox, QSplitter, QDialog, QScrollArea
+    QHBoxLayout, QApplication, QGroupBox, QTabWidget, QCheckBox,
+    QSplitter, QDialog, QScrollArea
 )
 from PyQt5.QtCore import Qt, QSettings, pyqtSignal
 import jinja2
 from datetime import datetime
 import re
 
-from utils.theme_utils import set_state
+from utils.theme_utils import set_state, side_by_side
 
 class SwitchConfigWidget(QWidget):
     # Dictionnaire des modèles de switch et leurs ports
@@ -234,24 +234,29 @@ class SwitchConfigWidget(QWidget):
 
     def initUI(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setSpacing(15)
-        main_layout.setContentsMargins(20, 20, 20, 20)
+        main_layout.setContentsMargins(4, 8, 4, 4)
+        form = QWidget()
+        form_layout = QVBoxLayout(form)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        result_group = QGroupBox("Configuration générée")
+        result_layout = QVBoxLayout(result_group)
         
         # Onglets
         self.tab_widget = QTabWidget()
         self.tab_widget.setObjectName("switch_tab_widget")
-        main_layout.addWidget(self.tab_widget)
+        form_layout.addWidget(self.tab_widget)
         
         # Onglet "Base"
         basic_tab = QWidget()
         basic_layout = QVBoxLayout(basic_tab)
         basic_content = QWidget()
         basic_scroll_layout = QVBoxLayout(basic_content)
+        basic_scroll_layout.setContentsMargins(0, 0, 0, 0)
         basic_layout.addWidget(basic_content)
         self.tab_widget.addTab(basic_tab, "Base")
         
         # Configuration du switch
-        switch_group = QGroupBox("Configuration du Switch")
+        switch_group = QGroupBox("Configuration du switch")
         switch_group.setObjectName("switch_group")
         switch_form = QFormLayout(switch_group)
         self.model_combo = QComboBox()
@@ -290,12 +295,14 @@ class SwitchConfigWidget(QWidget):
         vlans_buttons.addStretch()
         vlans_layout.addLayout(vlans_buttons)
         basic_scroll_layout.addWidget(vlans_group)
+        basic_scroll_layout.addStretch()
         
         # Onglet "Ports"
         ports_tab = QWidget()
         ports_layout = QVBoxLayout(ports_tab)
         ports_content = QWidget()
         ports_scroll_layout = QVBoxLayout(ports_content)
+        ports_scroll_layout.setContentsMargins(0, 0, 0, 0)
         ports_content.setLayout(ports_scroll_layout)  # <-- Cette ligne doit être AVANT ports_layout.addWidget(ports_content)
         ports_layout.addWidget(ports_content)
         self.tab_widget.addTab(ports_tab, "Ports")
@@ -307,7 +314,7 @@ class SwitchConfigWidget(QWidget):
         # Partie gauche : liste des ports disponibles
         ports_selection = QWidget()
         ports_selection_layout = QVBoxLayout(ports_selection)
-        ports_selection.setMinimumWidth(300)
+        ports_selection_layout.setContentsMargins(0, 0, 0, 0)
         ports_list_label = QLabel("Ports disponibles :")
         ports_selection_layout.addWidget(ports_list_label)
         self.ports_list = QListWidget()
@@ -317,11 +324,11 @@ class SwitchConfigWidget(QWidget):
         self.ports_list.setMinimumHeight(200)
         ports_selection_layout.addWidget(self.ports_list)
         select_layout = QHBoxLayout()
-        self.btn_select_all = QPushButton("Sélectionner tout")
+        self.btn_select_all = QPushButton("Tous")
         self.btn_select_all.setObjectName("btn_select_all")
         self.btn_select_all.clicked.connect(self.ports_list.selectAll)
         select_layout.addWidget(self.btn_select_all)
-        self.btn_clear_selection = QPushButton("Désélectionner tout")
+        self.btn_clear_selection = QPushButton("Aucun")
         self.btn_clear_selection.setObjectName("btn_clear_selection")
         self.btn_clear_selection.clicked.connect(self.ports_list.clearSelection)
         select_layout.addWidget(self.btn_clear_selection)
@@ -329,11 +336,11 @@ class SwitchConfigWidget(QWidget):
         filter_layout = QHBoxLayout()
         self.filter_edit = QLineEdit()
         self.filter_edit.setObjectName("filter_edit")
-        self.filter_edit.setPlaceholderText("Filtrer les ports (ex: 1-10 ou Gi1/0/1)")
+        self.filter_edit.setPlaceholderText("1-10 ou Gi1/0/1")
         # Connexion de la touche Entrée pour appliquer le filtre
         self.filter_edit.returnPressed.connect(self.applyPortFilter)
         filter_layout.addWidget(self.filter_edit)
-        self.filter_button = QPushButton("Appliquer filtre")
+        self.filter_button = QPushButton("Filtrer")
         self.filter_button.setObjectName("filterButton")
         self.filter_button.clicked.connect(self.applyPortFilter)
         filter_layout.addWidget(self.filter_button)
@@ -343,7 +350,7 @@ class SwitchConfigWidget(QWidget):
         # Partie droite : assignation des ports
         ports_assignment = QWidget()
         ports_assignment_layout = QVBoxLayout(ports_assignment)
-        ports_assignment.setMinimumWidth(400)  # Augmente la largeur minimale du conteneur
+        ports_assignment_layout.setContentsMargins(0, 0, 0, 0)
         assign_mode_group = QGroupBox("Assigner les ports sélectionnés")
         assign_mode_group.setObjectName("assign_mode_group")
         assign_mode_layout = QVBoxLayout(assign_mode_group)
@@ -360,7 +367,7 @@ class SwitchConfigWidget(QWidget):
         self.btn_assign_trunk.clicked.connect(self.assignTrunkPorts)
         assign_mode_layout.addWidget(self.btn_assign_trunk)
         
-        self.btn_assign_vlan666 = QPushButton("Assigner au VLAN 666 (POUBELLE)")
+        self.btn_assign_vlan666 = QPushButton("Assigner au VLAN 666")
         self.btn_assign_vlan666.setObjectName("btn_assign_vlan666")
         self.btn_assign_vlan666.clicked.connect(self.assignVlan666Ports)
         assign_mode_layout.addWidget(self.btn_assign_vlan666)
@@ -372,12 +379,13 @@ class SwitchConfigWidget(QWidget):
         assigned_ports_layout = QVBoxLayout(assigned_ports_group)
         # Ports Access
         access_ports_form = QFormLayout()
+        access_ports_form.setRowWrapPolicy(QFormLayout.WrapAllRows)
         access_ports_row = QHBoxLayout()
         self.access_ports_display = QLineEdit()
         self.access_ports_display.setObjectName("access_ports_display")
         self.access_ports_display.setReadOnly(True)
         access_ports_row.addWidget(self.access_ports_display)
-        self.access_ports_remove = QPushButton("Supprimer sélection")
+        self.access_ports_remove = QPushButton("Retirer")
         self.access_ports_remove.setObjectName("accessPortsRemoveButton")
         self.access_ports_remove.clicked.connect(self.removeAccessPorts)
         access_ports_row.addWidget(self.access_ports_remove)
@@ -385,12 +393,13 @@ class SwitchConfigWidget(QWidget):
         assigned_ports_layout.addLayout(access_ports_form)
         # Ports Trunk
         trunk_ports_form = QFormLayout()
+        trunk_ports_form.setRowWrapPolicy(QFormLayout.WrapAllRows)
         trunk_ports_row = QHBoxLayout()
         self.trunk_ports_display = QLineEdit()
         self.trunk_ports_display.setObjectName("trunk_ports_display")
         self.trunk_ports_display.setReadOnly(True)
         trunk_ports_row.addWidget(self.trunk_ports_display)
-        self.trunk_ports_remove = QPushButton("Supprimer sélection")
+        self.trunk_ports_remove = QPushButton("Retirer")
         self.trunk_ports_remove.setObjectName("trunkPortsRemoveButton")
         self.trunk_ports_remove.clicked.connect(self.removeTrunkPorts)
         trunk_ports_row.addWidget(self.trunk_ports_remove)
@@ -398,12 +407,13 @@ class SwitchConfigWidget(QWidget):
         assigned_ports_layout.addLayout(trunk_ports_form)
         # Ports VLAN 666
         vlan666_ports_form = QFormLayout()
+        vlan666_ports_form.setRowWrapPolicy(QFormLayout.WrapAllRows)
         vlan666_ports_row = QHBoxLayout()
         self.vlan666_ports_display = QLineEdit()
         self.vlan666_ports_display.setObjectName("vlan666_ports_display")
         self.vlan666_ports_display.setReadOnly(True)
         vlan666_ports_row.addWidget(self.vlan666_ports_display)
-        self.vlan666_ports_remove = QPushButton("Supprimer sélection")
+        self.vlan666_ports_remove = QPushButton("Retirer")
         self.vlan666_ports_remove.setObjectName("vlan666PortsRemoveButton")
         self.vlan666_ports_remove.clicked.connect(self.removeVlan666Ports)
         vlan666_ports_row.addWidget(self.vlan666_ports_remove)
@@ -474,7 +484,7 @@ class SwitchConfigWidget(QWidget):
         # Ajout du groupe Layer 3 au layout principal
         advanced_layout.addWidget(self.layer3_group)
         
-        misc_group = QGroupBox("Options Diverses")
+        misc_group = QGroupBox("Options diverses")
         misc_layout = QFormLayout(misc_group)
         self.cdp_check = QCheckBox("Activer CDP")
         self.cdp_check.setChecked(True)
@@ -486,20 +496,16 @@ class SwitchConfigWidget(QWidget):
         misc_layout.addRow("", self.logging_check)
         advanced_layout.addWidget(misc_group)
         
-        separator = QFrame()
-        separator.setFrameShape(QFrame.HLine)
-        separator.setFrameShadow(QFrame.Sunken)
-        main_layout.addWidget(separator)
-        
         self.generate_button = QPushButton("Générer la configuration Switch")
         self.generate_button.setObjectName("generateButton")
         self.generate_button.clicked.connect(self.generate_config)
-        main_layout.addWidget(self.generate_button, 0, Qt.AlignLeft)
+        form_layout.addWidget(self.generate_button, 0, Qt.AlignLeft)
         
         self.result_text = QTextEdit()
         self.result_text.setReadOnly(True)
         self.result_text.setObjectName("resultText")
-        main_layout.addWidget(self.result_text)
+        self.result_text.setPlaceholderText("La configuration générée s'affichera ici.")
+        result_layout.addWidget(self.result_text)
 
         # Ajout des boutons d'action comme dans config_base
         action_layout = QHBoxLayout()
@@ -516,7 +522,8 @@ class SwitchConfigWidget(QWidget):
         self.clear_button.clicked.connect(self.clear_config)
         action_layout.addWidget(self.clear_button)
         action_layout.addStretch()
-        main_layout.addLayout(action_layout)
+        result_layout.addLayout(action_layout)
+        main_layout.addWidget(side_by_side(form, result_group))
 
         self.updatePortsList()
 
@@ -643,7 +650,7 @@ class SwitchConfigWidget(QWidget):
         vlan_dialog = QDialog(self)
         vlan_dialog.setWindowTitle("Sélection du VLAN")
         dialog_layout = QVBoxLayout(vlan_dialog)
-        dialog_layout.addWidget(QLabel("Choisissez le VLAN pour les ports Access sélectionnés:"))
+        dialog_layout.addWidget(QLabel("Choisissez le VLAN pour les ports Access sélectionnés :"))
         vlan_combo = QComboBox()
         vlan_combo.addItems(vlan_options)
         dialog_layout.addWidget(vlan_combo)

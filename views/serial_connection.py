@@ -7,8 +7,8 @@ from PyQt5.QtWidgets import (
     QTextEdit, QMessageBox, QComboBox, QLabel, QProgressBar, QGroupBox, QFileDialog
 )
 from PyQt5.QtCore import Qt, QTimer, QEventLoop
-from PyQt5.QtGui import QTextCursor
 
+from utils.theme_utils import append_log, set_state
 from worker.config_injection import ConfigInjector, read_config_file
 
 class ConfigInjectionThread(ConfigInjector):
@@ -63,7 +63,7 @@ class SerialConnection(QWidget):
         config_layout = QGridLayout()
         
         # Ligne 1 - Port
-        port_label = QLabel("Port COM:")
+        port_label = QLabel("Port COM :")
         self.port_combo = QComboBox()
         self.port_combo.setObjectName("portCombo")
         self.port_combo.setMinimumWidth(200)
@@ -77,7 +77,7 @@ class SerialConnection(QWidget):
         config_layout.addWidget(self.refresh_button, 0, 2)
         
         # Ligne 2 - Baudrate
-        baudrate_label = QLabel("Baudrate:")
+        baudrate_label = QLabel("Baudrate :")
         self.baudrate_line = QLineEdit()
         self.baudrate_line.setObjectName("baudrateField")
         self.baudrate_line.setText("9600")
@@ -85,20 +85,21 @@ class SerialConnection(QWidget):
         config_layout.addWidget(self.baudrate_line, 1, 1, 1, 2)
         
         # Ligne 3 - Identifiants (côte à côte)
-        username_label = QLabel("Identifiant:")
+        username_label = QLabel("Identifiant :")
         self.username_line = QLineEdit()
         self.username_line.setObjectName("usernameField")
         
-        password_label = QLabel("Mot de passe:")
+        password_label = QLabel("Mot de passe :")
         self.password_line = QLineEdit()
         self.password_line.setObjectName("passwordField")
         self.password_line.setEchoMode(QLineEdit.Password)
         
         config_layout.addWidget(username_label, 2, 0)
-        config_layout.addWidget(self.username_line, 2, 1)
+        config_layout.addWidget(self.username_line, 2, 1, 1, 2)
         config_layout.addWidget(password_label, 3, 0)
-        config_layout.addWidget(self.password_line, 3, 1)
+        config_layout.addWidget(self.password_line, 3, 1, 1, 2)
         
+        config_layout.setColumnStretch(1, 1)
         config_group.setLayout(config_layout)
         main_layout.addWidget(config_group)
         
@@ -126,8 +127,11 @@ class SerialConnection(QWidget):
         main_layout.addLayout(action_layout)
         
         # Barre de progression
-        progress_layout = QHBoxLayout()
-        progress_label = QLabel("Progression:")
+        self.progress_row = QWidget()  # Visible seulement une fois une injection lancée
+        self.progress_row.hide()
+        progress_layout = QHBoxLayout(self.progress_row)
+        progress_layout.setContentsMargins(0, 0, 0, 0)
+        progress_label = QLabel("Progression :")
         self.progress_bar = QProgressBar()
         self.progress_bar.setMinimum(0)
         self.progress_bar.setMaximum(100)
@@ -136,7 +140,7 @@ class SerialConnection(QWidget):
         progress_layout.addWidget(progress_label)
         progress_layout.addWidget(self.progress_bar)
         
-        main_layout.addLayout(progress_layout)
+        main_layout.addWidget(self.progress_row)
         
         # Zone de logs - Utiliser un splitter pour permettre le redimensionnement
         log_group = QGroupBox("Journal des opérations")
@@ -146,6 +150,7 @@ class SerialConnection(QWidget):
         self.log_text.setReadOnly(True)
         self.log_text.setObjectName("logArea")
         self.log_text.setMinimumHeight(200)
+        self.log_text.setPlaceholderText("1. Connectez-vous à l'équipement.\n2. Choisissez le fichier de configuration à injecter.\n3. Suivez ici chaque commande et les réponses de l'équipement.")
         
         log_layout.addWidget(self.log_text)
         log_group.setLayout(log_layout)
@@ -161,25 +166,17 @@ class SerialConnection(QWidget):
         action_layout.addStretch()
         
         # Console status label
-        self.status_label = QLabel("Statut : déconnecté")
-        main_layout.addWidget(self.status_label)
+        self.status_label = QLabel()
+        action_layout.addWidget(self.status_label)
+        self.set_status("Déconnecté")
+        self.set_connecting(False)
         
         # Initialisation
         self.refresh_ports()
 
     def log(self, message, msg_type="info"):
         """Ajoute un message au journal"""
-        timestamp = time.strftime("%H:%M:%S")
-        log_message = f"[{timestamp}] {message}"
-        
-        self.log_text.append(log_message)
-        
-        # Défiler automatiquement vers le bas
-        cursor = self.log_text.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        self.log_text.setTextCursor(cursor)
-        
-        # Suppression de la mise à jour de la barre d'état
+        append_log(self.log_text, f"[{time.strftime('%H:%M:%S')}] {message}", msg_type)
 
     def refresh_ports(self):
         self.port_combo.clear()
@@ -197,18 +194,26 @@ class SerialConnection(QWidget):
         QTimer.singleShot(ms, loop.quit)
         loop.exec_()
 
+    def set_status(self, text, state="idle"):
+        self.status_label.setText(f"●  {text}")
+        set_state(self.status_label, state)
+
+    def set_connecting(self, connecting):
+        """L'interface reste active pendant les attentes : bloquer ce qui utiliserait le port"""
+        connected = bool(self.serial_connection and self.serial_connection.is_open)
+        self.connect_button.setEnabled(not connecting)
+        for button in (self.disconnect_button, self.inject_config_button):
+            button.setEnabled(not connecting and connected)
+
     def connect(self):
-        # L'interface reste active pendant les attentes : bloquer ce qui utiliserait le port
-        buttons = (self.connect_button, self.disconnect_button, self.inject_config_button)
-        for button in buttons:
-            button.setEnabled(False)
+        self.set_connecting(True)
+        self.set_status("Connexion…")
         try:
             self.open_port()
         finally:
-            for button in buttons:
-                button.setEnabled(True)
+            self.set_connecting(False)
             connected = self.serial_connection and self.serial_connection.is_open
-            self.status_label.setText("Statut : connecté" if connected else "Statut : déconnecté")
+            self.set_status("Connecté" if connected else "Déconnecté", "ok" if connected else "idle")
 
     def open_port(self):
         port_data = self.port_combo.currentData()
@@ -387,7 +392,8 @@ class SerialConnection(QWidget):
                 self.log("Déconnexion série réussie", "success")
                 self.serial_connection = None
                 self.is_authenticated = False  # Réinitialiser l'état d'authentification
-                self.status_label.setText("Statut : déconnecté")
+                self.set_status("Déconnecté")
+                self.set_connecting(False)
             except Exception as e:
                 self.log(f"Erreur lors de la déconnexion : {str(e)}", "error")
         else:
@@ -400,7 +406,7 @@ class SerialConnection(QWidget):
         """
         if not self.serial_connection or not self.serial_connection.is_open:
             QMessageBox.critical(self, "Erreur", "Veuillez d'abord vous connecter.")
-            self.status_label.setText("Statut : erreur - Aucune connexion")
+            self.set_status("Erreur - Aucune connexion", "error")
             return
             
         # Vérifier si une injection est déjà en cours
@@ -436,32 +442,33 @@ class SerialConnection(QWidget):
             # Si l'utilisateur annule, sortir de la méthode
             if not file_path:
                 self.log("Sélection de fichier annulée", "warning")
-                self.status_label.setText("Statut : sélection annulée")
+                self.set_status("Sélection annulée")
                 return
                 
             # Lire le contenu du fichier
             try:
                 config = read_config_file(file_path)
                 self.log(f"Fichier de configuration chargé: {file_path}", "success")
-                self.status_label.setText(f"Statut : fichier chargé - {os.path.basename(file_path)}")
+                self.set_status(f"Fichier chargé - {os.path.basename(file_path)}")
             except Exception as e:
                 self.log(f"Erreur lors de la lecture du fichier: {str(e)}", "error")
-                self.status_label.setText("Statut : erreur de lecture")
+                self.set_status("Erreur de lecture", "error")
                 QMessageBox.critical(self, "Erreur de lecture", f"Impossible de lire le fichier de configuration:\n{str(e)}")
                 return
         elif not isinstance(config, str):
             # Si config n'est pas None, pas un booléen, pas une chaîne vide, mais pas une chaîne non plus
             self.log("Type de configuration non pris en charge", "error")
-            self.status_label.setText("Statut : erreur - Type invalide")
+            self.set_status("Erreur - Type invalide", "error")
             QMessageBox.critical(self, "Erreur de type", "Le type de configuration fourni n'est pas pris en charge.")
             return
             
         # Démarrage de l'injection
         self.log("Démarrage de l'injection de configuration...", "info")
-        self.status_label.setText("Statut : injection en cours...")
+        self.set_status("Injection en cours...")
         
         # Réinitialiser la barre de progression
         self.progress_bar.setValue(0)
+        self.progress_row.show()
         
         # Créer et configurer le thread d'injection
         self.injection_thread = ConfigInjectionThread(self.serial_connection, config)
@@ -470,8 +477,7 @@ class SerialConnection(QWidget):
         self.injection_thread.progress_update.connect(self.on_progress_update)
         
         # Désactiver les boutons pendant l'injection
-        self.connect_button.setEnabled(False)
-        self.disconnect_button.setEnabled(False)
+        self.set_connecting(True)
         self.stop_injection_button.setEnabled(True)
         
         # Démarrer le thread
@@ -489,11 +495,10 @@ class SerialConnection(QWidget):
         
     def on_injection_complete(self, success, message):
         # Réactiver les boutons
-        self.connect_button.setEnabled(True)
-        self.disconnect_button.setEnabled(True)
+        self.set_connecting(False)
         self.stop_injection_button.setEnabled(False)
         
-        self.status_label.setText("Statut : injection terminée" if success else "Statut : injection en erreur")
+        self.set_status("Injection terminée" if success else "Injection en erreur", "ok" if success else "error")
         
         # Ajouter le message final
         if success:

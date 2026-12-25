@@ -7,6 +7,8 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import QSettings, QThread, pyqtSignal
 
+from utils.theme_utils import side_by_side
+
 # INTERFACE_MAP corrigé et commenté avec les numéros de ports physiques
 INTERFACE_MAP = {
     # SN210 : 5 ports physiques (port0 à port4)
@@ -139,8 +141,9 @@ class StormshieldConfigWidget(QWidget):
         self.load_saved_settings()
 
     def initUI(self):
-        main_layout = QVBoxLayout(self)
-        main_layout.setSpacing(10)
+        form = QWidget()
+        main_layout = QVBoxLayout(form)
+        main_layout.setContentsMargins(0, 0, 0, 0)
         
         # Section configuration de base
         basic_group = QGroupBox("Configuration de base")
@@ -149,10 +152,10 @@ class StormshieldConfigWidget(QWidget):
         self.model_combo = QComboBox()
         self.model_combo.addItems(list(INTERFACE_MAP.keys()))
         self.model_combo.currentTextChanged.connect(self.update_interface_options)
-        basic_layout.addRow("Modèle:", self.model_combo)
+        basic_layout.addRow("Modèle :", self.model_combo)
         
-        self.hostname_edit = self.create_input_field("Nom du firewall:", basic_layout, tooltip="Nom qui sera assigné au firewall")
-        self.password_edit = self.create_input_field("Mot de passe admin:", basic_layout, is_password=True, tooltip="Mot de passe administrateur")
+        self.hostname_edit = self.create_input_field("Nom du firewall :", basic_layout, tooltip="Nom qui sera assigné au firewall")
+        self.password_edit = self.create_input_field("Mot de passe admin :", basic_layout, is_password=True, tooltip="Mot de passe administrateur")
         
         # Options DHCP
         self.use_dhcp = QCheckBox("Utiliser DHCP pour OUT")
@@ -161,10 +164,10 @@ class StormshieldConfigWidget(QWidget):
         basic_layout.addRow("", self.use_dhcp)
         
         # Configuration IP
-        self.ip_out_edit = self.create_input_field("Adresse IP OUT:", basic_layout, tooltip="Format: 192.168.1.1/24")
-        self.gateway_edit = self.create_input_field("Passerelle par défaut:", basic_layout)
-        self.dns1_edit = self.create_input_field("DNS Primaire:", basic_layout)
-        self.dns2_edit = self.create_input_field("DNS Secondaire:", basic_layout)
+        self.ip_out_edit = self.create_input_field("Adresse IP OUT :", basic_layout, tooltip="Format: 192.168.1.1/24")
+        self.gateway_edit = self.create_input_field("Passerelle par défaut :", basic_layout)
+        self.dns1_edit = self.create_input_field("DNS Primaire :", basic_layout)
+        self.dns2_edit = self.create_input_field("DNS Secondaire :", basic_layout)
         
         main_layout.addWidget(basic_group)
         
@@ -173,7 +176,7 @@ class StormshieldConfigWidget(QWidget):
         interfaces_layout = QFormLayout(interfaces_group)
         
         self.interface_combo = QComboBox()
-        interfaces_layout.addRow("Interface:", self.interface_combo)
+        interfaces_layout.addRow("Interface :", self.interface_combo)
         
         main_layout.addWidget(interfaces_group)
         
@@ -189,7 +192,7 @@ class StormshieldConfigWidget(QWidget):
         port_layout.addWidget(self.com_port_combo, 1)
         port_layout.addWidget(self.refresh_com_btn)
         
-        serial_layout.addRow("Port COM:", port_layout)
+        serial_layout.addRow("Port COM :", port_layout)
         main_layout.addWidget(serial_group)
         
         # Boutons d'action
@@ -211,13 +214,16 @@ class StormshieldConfigWidget(QWidget):
         action_layout.addStretch()
         
         main_layout.addLayout(action_layout)
+        main_layout.addStretch()
         
         # Console
         self.console = QTextEdit()
         self.console.setReadOnly(True)
-        self.console.setMinimumHeight(150)
         self.console.setObjectName("logArea")
-        main_layout.addWidget(self.console)
+        self.console.setPlaceholderText("Les commandes et les réponses du firewall s'afficheront ici.")
+        console_group = QGroupBox("Console")
+        QVBoxLayout(console_group).addWidget(self.console)
+        QVBoxLayout(self).addWidget(side_by_side(form, console_group))
         
         # Initialiser les listes
         self.refresh_com_ports()

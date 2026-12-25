@@ -5,8 +5,8 @@ from PyQt5.QtWidgets import (
     QLabel, QGroupBox, QGridLayout, QFileDialog
 )
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
-from PyQt5.QtGui import QTextCursor
 
+from utils.theme_utils import append_log, set_state
 from worker.config_injection import ConfigInjector, read_config_file
 
 
@@ -94,11 +94,11 @@ class SSHConnection(QWidget):
         config_layout = QGridLayout()
         
         # Ligne 1 - Host et port
-        host_label = QLabel("Adresse IP:")
+        host_label = QLabel("Adresse IP :")
         self.host_line = QLineEdit()
         self.host_line.setObjectName("hostField")
         
-        port_label = QLabel("Port:")
+        port_label = QLabel("Port :")
         self.port_line = QLineEdit()
         self.port_line.setObjectName("portField")
         self.port_line.setText("22")
@@ -109,11 +109,11 @@ class SSHConnection(QWidget):
         config_layout.addWidget(self.port_line, 0, 3)
         
         # Ligne 2 - Identifiants
-        username_label = QLabel("Identifiant:")
+        username_label = QLabel("Identifiant :")
         self.username_line = QLineEdit()
         self.username_line.setObjectName("usernameField")
         
-        password_label = QLabel("Mot de passe:")
+        password_label = QLabel("Mot de passe :")
         self.password_line = QLineEdit()
         self.password_line.setObjectName("passwordField")
         self.password_line.setEchoMode(QLineEdit.Password)
@@ -151,8 +151,11 @@ class SSHConnection(QWidget):
         main_layout.addLayout(action_layout)
         
         # Barre de progression
-        progress_layout = QHBoxLayout()
-        progress_label = QLabel("Progression:")
+        self.progress_row = QWidget()  # Visible seulement une fois une injection lancée
+        self.progress_row.hide()
+        progress_layout = QHBoxLayout(self.progress_row)
+        progress_layout.setContentsMargins(0, 0, 0, 0)
+        progress_label = QLabel("Progression :")
         self.progress_bar = QProgressBar()
         self.progress_bar.setMinimum(0)
         self.progress_bar.setMaximum(100)
@@ -161,7 +164,7 @@ class SSHConnection(QWidget):
         progress_layout.addWidget(progress_label)
         progress_layout.addWidget(self.progress_bar)
         
-        main_layout.addLayout(progress_layout)
+        main_layout.addWidget(self.progress_row)
         
         # Zone de logs
         log_group = QGroupBox("Journal des opérations")
@@ -171,6 +174,7 @@ class SSHConnection(QWidget):
         self.log_text.setReadOnly(True)
         self.log_text.setObjectName("logArea")
         self.log_text.setMinimumHeight(200)
+        self.log_text.setPlaceholderText("1. Connectez-vous à l'équipement.\n2. Choisissez le fichier de configuration à injecter.\n3. Suivez ici chaque commande et les réponses de l'équipement.")
         
         log_layout.addWidget(self.log_text)
         log_group.setLayout(log_layout)
@@ -186,23 +190,17 @@ class SSHConnection(QWidget):
         action_layout.addStretch()
         
         # Status label aussi accessible par HomePage
-        self.status_label = QLabel("Statut : déconnecté")
+        self.status_label = QLabel()
+        action_layout.addWidget(self.status_label)
+        self.set_status("Déconnecté")
+        self.set_connecting(False)
         self.status_label.setObjectName("sshStatusLabel")
-        main_layout.addWidget(self.status_label)
         
 
     def log(self, message, msg_type="info"):
         """Ajoute un message au journal"""
-        timestamp = time.strftime("%H:%M:%S")
-        log_message = f"[{timestamp}] {message}"
-        
-        self.log_text.append(log_message)
-        
-        # Défiler automatiquement vers le bas
-        cursor = self.log_text.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        self.log_text.setTextCursor(cursor)
-        
+        append_log(self.log_text, f"[{time.strftime('%H:%M:%S')}] {message}", msg_type)
+
     def ssh_connect(self):
         host = self.host_line.text()
         try:
@@ -217,28 +215,33 @@ class SSHConnection(QWidget):
         self.log(f"Connexion SSH sur {host}:{port} avec l'identifiant '{username}'...")
         
         self.set_connecting(True)
-        self.status_label.setText(f"Statut : connexion à {host}…")
+        self.set_status(f"Connexion à {host}…")
         self.connect_thread = SSHConnectThread(host, port, username, password)
         self.connect_thread.connected.connect(self.on_ssh_connected)
         self.connect_thread.failed.connect(self.on_ssh_failed)
         self.connect_thread.start()
 
+    def set_status(self, text, state="idle"):
+        self.status_label.setText(f"●  {text}")
+        set_state(self.status_label, state)
+
     def set_connecting(self, connecting):
         """Pendant une connexion, une injection sur l'ancienne session serait coupée au milieu"""
-        for button in (self.connect_button, self.disconnect_button, self.inject_config_button):
-            button.setEnabled(not connecting)
+        self.connect_button.setEnabled(not connecting)
+        for button in (self.disconnect_button, self.inject_config_button):
+            button.setEnabled(not connecting and self.client is not None)
 
     def on_ssh_connected(self, client):
         if self.client:
             self.client.close()
         self.client = client
         self.set_connecting(False)
-        self.status_label.setText(f"Statut : connecté à {self.connect_thread.args['hostname']}")
+        self.set_status(f"Connecté à {self.connect_thread.args['hostname']}", "ok")
         self.log("Connexion SSH réussie", "success")
 
     def on_ssh_failed(self, error):
         self.set_connecting(False)
-        self.status_label.setText("Statut : session précédente conservée" if self.client else "Statut : déconnecté")
+        self.set_status("Session précédente conservée" if self.client else "Déconnecté")
         self.log(f"Erreur de connexion SSH : {error}", "error")
         QMessageBox.critical(self, "Erreur de connexion",
                              f"Impossible de se connecter à {self.connect_thread.args['hostname']}.\n\n{error}")
@@ -252,7 +255,8 @@ class SSHConnection(QWidget):
                 self.client.close()
                 self.log("Déconnexion SSH réussie", "success")
                 self.client = None
-                self.status_label.setText("Statut : déconnecté")
+                self.set_status("Déconnecté")
+                self.set_connecting(False)
             except Exception as e:
                 self.log(f"Erreur lors de la déconnexion SSH : {str(e)}", "error")
         else:
@@ -297,13 +301,15 @@ class SSHConnection(QWidget):
         
         # Réinitialiser la barre de progression
         self.progress_bar.setValue(0)
+        self.progress_row.show()
         
         try:
             # Vérifier si la connexion SSH est toujours active
             transport = self.client.get_transport()
             if transport is None or not transport.is_active():
                 self.client = None
-                self.status_label.setText("Statut : déconnecté")
+                self.set_status("Déconnecté")
+                self.set_connecting(False)
                 QMessageBox.critical(self, "Connexion perdue", "La connexion SSH a été perdue. Reconnectez-vous, puis relancez l'injection.")
                 return
             
@@ -314,8 +320,7 @@ class SSHConnection(QWidget):
             self.injection_thread.progress_update.connect(self.on_progress_update)
             
             # Désactiver les boutons pendant l'injection
-            self.connect_button.setEnabled(False)
-            self.disconnect_button.setEnabled(False)
+            self.set_connecting(True)
             self.stop_injection_button.setEnabled(True)
             
             # Démarrer le thread
@@ -325,6 +330,7 @@ class SSHConnection(QWidget):
             self.log(f"Erreur lors de la préparation de l'injection: {str(e)}", "error")
             QMessageBox.critical(self, "Erreur d'injection", f"Erreur lors de la préparation de l'injection: {str(e)}")
             self.progress_bar.setValue(0)
+            self.set_connecting(False)
 
     def on_line_injected(self, msg_type, message):
         # Limiter le nombre de messages dans la fenêtre de log pour éviter de ralentir l'UI
@@ -338,8 +344,7 @@ class SSHConnection(QWidget):
         
     def on_injection_complete(self, success, message):
         # Réactiver les boutons
-        self.connect_button.setEnabled(True)
-        self.disconnect_button.setEnabled(True)
+        self.set_connecting(False)
         self.stop_injection_button.setEnabled(False)
         
         # Ajouter le message final
