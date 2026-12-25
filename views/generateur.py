@@ -1,112 +1,79 @@
 import json
 import os
 import re
-import time
 import threading
+import time
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-
-from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QTabWidget, QFormLayout, QLineEdit, QPushButton,
-    QMessageBox, QFileDialog, QLabel, QHBoxLayout, QCheckBox, QProgressBar,
-    QComboBox, QFrame, QTextEdit, QTableWidget, QTableWidgetItem,
-    QHeaderView, QDialog, QDialogButtonBox, QGroupBox
-)
-from PyQt5.QtCore import Qt, QThreadPool, QRunnable, pyqtSignal, QObject
-from PyQt5.QtGui import QColor
+from typing import List, Optional
 
 import keyring
 import paramiko
-from ui.modern_dialogs import ModernMessageBox
+from PyQt5.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal
+from PyQt5.QtGui import QColor
+from PyQt5.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QMessageBox, QProgressBar, QTabWidget, QVBoxLayout, QWidget
+)
+
+from ui.widgets import add_row, append_log, button, field, make_table, save_text, text_view
 from utils.theme_utils import set_state
 
 KEYRING_SERVICE = "NetOpsKit"
-
 FORM_WIDTH = 780  # Au-delà, les champs s'éloignent trop de leur libellé
+DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+# Type de planification -> affichage, durée d'une unité
+FREQUENCIES = {
+    "minutes": ("Toutes les {} minute(s)", timedelta(minutes=1)),
+    "hourly": ("Toutes les {} heure(s)", timedelta(hours=1)),
+    "daily": ("Tous les {} jour(s)", timedelta(days=1)),
+    "weekly": ("Toutes les {} semaine(s)", timedelta(weeks=1)),
+    "monthly": ("Tous les {} mois", timedelta(days=30)),
+}
+SCP_CONFIG = """
+conf t
+ip scp server enable
+aaa new-model
+aaa authentication login default local
+aaa authorization exec default local
+aaa authentication attempts login 3
+"""
 
-#########################
-# INVENTAIRE MINIMAL
-#########################
-
-class DeviceInventory:
-    """Inventaire minimal pour la gestion des tâches planifiées"""
-    def __init__(self, file_path: str = "device_inventory.json"):
-        self.file_path = file_path
-        self.devices = {}
-    def update_device_status(self, ip, status):
-        # Implémentation minimale (peut être étendue)
-        pass
-    def update_backup_timestamp(self, ip):
-        pass
-    def get_all_devices(self):
-        # Retourne une liste vide pour cet exemple
-        return []
-
-#########################
-# TÂCHES PLANIFIÉES
-#########################
 
 def parse_run_date(text):
     """Date saisie ou enregistrée ; lève ValueError si elle est invalide"""
-    return datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+    return datetime.strptime(text, DATE_FORMAT)
 
+
+def split_ips(text):
+    return [ip.strip() for ip in text.split(",") if ip.strip()]
+
+
+@dataclass
 class ScheduledTask:
-    """Représente une tâche planifiée"""
-    def __init__(self, task_id, task_type, device_ips, schedule_type, interval, local_folder="", username="", password="", enabled=True, last_run=None, next_run=None):
-        self.task_id = task_id
-        self.task_type = task_type      # "backup" ou "check"
-        self.device_ips = device_ips
-        self.schedule_type = schedule_type  # "minutes", "hourly", "daily", "weekly", "monthly"
-        self.interval = interval
-        self.local_folder = local_folder
-        self.username = username
-        self.password = password
-        self.enabled = enabled
-        self.last_run = last_run
-        self.next_run = next_run
+    """Sauvegarde planifiée"""
+    task_id: str
+    task_type: str
+    device_ips: List[str]
+    schedule_type: str
+    interval: int
+    local_folder: str = ""
+    username: str = ""
+    password: str = ""
+    enabled: bool = True
+    last_run: Optional[str] = None
+    next_run: Optional[str] = None
 
-    def to_dict(self):
-        """Tout sauf le mot de passe, confié au coffre-fort du système"""
-        return {
-            "task_id": self.task_id,
-            "task_type": self.task_type,
-            "device_ips": self.device_ips,
-            "schedule_type": self.schedule_type,
-            "interval": self.interval,
-            "local_folder": self.local_folder,
-            "username": self.username,
-            "enabled": self.enabled,
-            "last_run": self.last_run,
-            "next_run": self.next_run
-        }
-
-    @classmethod
-    def from_dict(cls, data):
-        return cls(
-            task_id=data.get("task_id", ""),
-            task_type=data.get("task_type", ""),
-            device_ips=data.get("device_ips", []),
-            schedule_type=data.get("schedule_type", ""),
-            interval=data.get("interval", 0),
-            local_folder=data.get("local_folder", ""),
-            username=data.get("username", ""),
-            enabled=data.get("enabled", True),
-            last_run=data.get("last_run"),
-            next_run=data.get("next_run")
-        )
 
 class ScheduleManager:
-    """Gestionnaire des tâches planifiées"""
-    def __init__(self, inventory, on_log, file_path=None):
+    def __init__(self, on_log, file_path=None):
         self.on_log = on_log
         self.file_path = file_path  # Sans fichier, les tâches ne durent que le temps de la session
         self.lock = threading.Lock()
         self.tasks = {}
-        self.inventory = inventory
-        self.scheduler_thread = None
-        self.running = False
         self.load()
-    
-    def add_task(self, task: ScheduledTask):
+
+    def add_task(self, task):
         self.tasks[task.task_id] = task
         self.save()
         if self.file_path:
@@ -114,59 +81,36 @@ class ScheduleManager:
                 keyring.set_password(KEYRING_SERVICE, task.task_id, task.password)
             except Exception as e:  # Chaque système a ses propres erreurs
                 self.on_log(f"[{task.task_id}] Mot de passe non conservé après la fermeture : {e}")
-    
-    def remove_task(self, task_id: str):
-        if task_id in self.tasks:
-            del self.tasks[task_id]
-            self.save()
-            if self.file_path:
-                try:
-                    keyring.delete_password(KEYRING_SERVICE, task_id)
-                except Exception:
-                    pass  # Jamais enregistré, ou déjà retiré à la main
-    
-    def get_task(self, task_id: str):
-        return self.tasks.get(task_id)
-    
+
+    def remove_task(self, task_id):
+        del self.tasks[task_id]
+        self.save()
+        if self.file_path:
+            try:
+                keyring.delete_password(KEYRING_SERVICE, task_id)
+            except Exception:
+                pass  # Jamais enregistré, ou déjà retiré à la main
+
     def get_all_tasks(self):
         return list(self.tasks.values())
-    
-    def enable_task(self, task_id: str, enabled: bool = True):
-        if task_id in self.tasks:
-            self.tasks[task_id].enabled = enabled
-            self.save()
-    
-    def update_task_last_run(self, task_id: str):
-        if task_id in self.tasks:
-            now = datetime.now()
-            self.tasks[task_id].last_run = now.strftime("%Y-%m-%d %H:%M:%S")
-            interval = self.tasks[task_id].interval
-            stype = self.tasks[task_id].schedule_type
-            if stype == "minutes":
-                next_run = now + timedelta(minutes=interval)
-            elif stype == "hourly":
-                next_run = now + timedelta(hours=interval)
-            elif stype == "daily":
-                next_run = now + timedelta(days=interval)
-            elif stype == "weekly":
-                next_run = now + timedelta(weeks=interval)
-            elif stype == "monthly":
-                next_run = now + timedelta(days=30 * interval)
-            else:
-                next_run = now + timedelta(days=1)
-            self.tasks[task_id].next_run = next_run.strftime("%Y-%m-%d %H:%M:%S")
-            self.save()
-    
+
+    def update_last_run(self, task):
+        now = datetime.now()
+        task.last_run = now.strftime(DATE_FORMAT)
+        task.next_run = (now + task.interval * FREQUENCIES[task.schedule_type][1]).strftime(DATE_FORMAT)
+        self.save()
+
     def load(self):
         """Recharge les tâches ; sans son mot de passe, une tâche est désactivée"""
         if not self.file_path or not os.path.exists(self.file_path):
             return
         try:
             with open(self.file_path, encoding="utf-8") as f:
-                tasks = [ScheduledTask.from_dict(data) for data in json.load(f)]
+                tasks = [ScheduledTask(**data) for data in json.load(f)]
             for task in tasks:
                 parse_run_date(task.next_run)
-        except (OSError, ValueError, TypeError, AttributeError) as e:
+                FREQUENCIES[task.schedule_type]
+        except (OSError, ValueError, TypeError, KeyError) as e:
             self.on_log(f"Tâches planifiées illisibles, fichier gardé sous le nom {self.file_path}.illisible : {e}")
             try:
                 os.replace(self.file_path, self.file_path + ".illisible")
@@ -182,245 +126,169 @@ class ScheduleManager:
                 task.enabled = False
                 self.on_log(f"[{task.task_id}] Tâche désactivée : mot de passe introuvable, modifiez la tâche pour le ressaisir")
             self.tasks[task.task_id] = task
-    
+
     def save(self):
         if not self.file_path:
             return
         # Appelée par l'interface et par le planificateur
         with self.lock:
+            tasks = [asdict(task) for task in self.get_all_tasks()]
+            for task in tasks:
+                del task["password"]  # Confié au coffre-fort du système
             try:
                 with open(self.file_path + ".tmp", "w", encoding="utf-8") as f:
-                    json.dump([task.to_dict() for task in self.get_all_tasks()], f, ensure_ascii=False, indent=2)
+                    json.dump(tasks, f, ensure_ascii=False, indent=2)
                 os.replace(self.file_path + ".tmp", self.file_path)
             except OSError as e:
                 self.on_log(f"Tâches planifiées non enregistrées : {e}")
-    
+
     def start_scheduler(self):
-        self.running = True
-        def run_scheduler():
-            while self.running:
+        def loop():
+            while True:
                 self.run_due_tasks()
                 time.sleep(1)
-        self.scheduler_thread = threading.Thread(target=run_scheduler, daemon=True)
-        self.scheduler_thread.start()
-    
+        threading.Thread(target=loop, daemon=True).start()
+
     def run_due_tasks(self):
         """Exécute les tâches actives dont la date prévue est passée"""
-        now = datetime.now()
         for task in self.get_all_tasks():
-            if task.enabled and parse_run_date(task.next_run) <= now:
-                self.update_task_last_run(task.task_id)
+            if task.enabled and parse_run_date(task.next_run) <= datetime.now():
+                self.update_last_run(task)
                 for ip in task.device_ips:
                     worker = BackupWorker(ip, task.username, task.password, task.local_folder)
                     worker.signals.update_log.connect(self.on_log)
                     worker.run()  # Synchrone : on est déjà dans le thread du planificateur
 
-#########################
-# WORKER CLASSES
-#########################
 
-# ----- RESET WORKER -----
-class ResetWorkerSignals(QObject):
-    finished = pyqtSignal(str)  # Message de fin
-    update_log = pyqtSignal(str)  # Message de log
-    progress_update = pyqtSignal(str, str, int)  # IP, message, pourcentage (0-100)
-
-class ResetWorker(QRunnable):
-    def __init__(self, remote_ip, username, password, device_type):
-        super().__init__()
-        self.remote_ip = remote_ip
-        self.username = username
-        self.password = password
-        self.device_type = device_type  # "Routeur", "Switch" ou "Stormshield"
-        self.signals = ResetWorkerSignals()
-
-    def send_command_and_log(self, channel, command, delay=1, expect_response=True):
-        log_message = f"[{self.remote_ip}] Envoi de la commande: {command.strip()}"
-        self.signals.update_log.emit(log_message)
-        channel.send(command)
-        time.sleep(delay)
-        output = ""
-        if expect_response and channel.recv_ready():
-            output = channel.recv(9999).decode("utf-8", errors="ignore")
-            log_message = f"[{self.remote_ip}] Réponse reçue:\n{output}"
-            self.signals.update_log.emit(log_message)
-        return output
-
-    def run(self):
-        try:
-            ssh = paramiko.SSHClient()
-            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            self.signals.update_log.emit(f"[{self.remote_ip}] Tentative de connexion...")
-            ssh.connect(self.remote_ip, username=self.username, password=self.password, timeout=10)
-            self.signals.update_log.emit(f"[{self.remote_ip}] Connecté")
-            
-            channel = ssh.invoke_shell()
-            confirmed = False  # Le redémarrage a-t-il bien été demandé et confirmé ?
-            time.sleep(1)
-            if channel.recv_ready():
-                initial_output = channel.recv(9999).decode("utf-8", errors="ignore")
-                self.signals.update_log.emit(f"[{self.remote_ip}] État initial:\n{initial_output}")
-            
-            if self.device_type.lower() == "routeur":
-                output = self.send_command_and_log(channel, "erase startup-config\n", delay=2)
-                if "[confirm]" in output:
-                    output = self.send_command_and_log(channel, "\n", delay=5)
-                elif "confirm" in output.lower():
-                    output = self.send_command_and_log(channel, "y\n", delay=5)
-                output = self.send_command_and_log(channel, "reload\n", delay=2)
-                if "save" in output.lower() or "system configuration has been modified" in output.lower():
-                    output = self.send_command_and_log(channel, "n\n", delay=3)
-                    if "proceed with reload" in output.lower() or "[confirm]" in output:
-                        self.signals.update_log.emit(f"[{self.remote_ip}] Confirmation du redémarrage...")
-                        output = self.send_command_and_log(channel, "\n", delay=1, expect_response=False)
-                        confirmed = True
-                else:
-                    if "[confirm]" in output:
-                        self.signals.update_log.emit(f"[{self.remote_ip}] Confirmation du redémarrage...")
-                        output = self.send_command_and_log(channel, "\n", delay=1, expect_response=False)
-                        confirmed = True
-                time.sleep(2)
-                if channel.recv_ready():
-                    output = channel.recv(9999).decode("utf-8", errors="ignore")
-                    self.signals.update_log.emit(f"[{self.remote_ip}] Réponse reçue:\n{output}")
-                    if "proceed with reload" in output.lower() or "[confirm]" in output:
-                        self.signals.update_log.emit(f"[{self.remote_ip}] Confirmation finale du redémarrage...")
-                        self.send_command_and_log(channel, "\n", delay=1, expect_response=False)
-                        confirmed = True
-            
-            elif self.device_type.lower() == "switch":
-                output = self.send_command_and_log(channel, "delete vlan.dat\n", delay=2)
-                if "delete filename" in output.lower() or "[vlan.dat]?" in output:
-                    output = self.send_command_and_log(channel, "\n", delay=3)
-                if "delete flash:" in output.lower() or "[confirm]" in output:
-                    output = self.send_command_and_log(channel, "\n", delay=5)
-                self.signals.update_log.emit(f"[{self.remote_ip}] Suppression de la configuration de démarrage...")
-                output = self.send_command_and_log(channel, "erase startup-config\n", delay=2)
-                if "[confirm]" in output:
-                    output = self.send_command_and_log(channel, "\n", delay=5)
-                elif "confirm" in output.lower():
-                    output = self.send_command_and_log(channel, "\n", delay=5)
-                self.signals.update_log.emit(f"[{self.remote_ip}] Lancement du redémarrage...")
-                output = self.send_command_and_log(channel, "reload\n", delay=2)
-                if "save" in output.lower() or "system configuration has been modified" in output.lower():
-                    output = self.send_command_and_log(channel, "n\n", delay=3)
-                if "proceed with reload" in output.lower() or "[confirm]" in output:
-                    self.signals.update_log.emit(f"[{self.remote_ip}] Confirmation du redémarrage...")
-                    output = self.send_command_and_log(channel, "\n", delay=1, expect_response=False)
-                    confirmed = True
-            
-            elif self.device_type.lower() == "stormshield":
-                def send_command_and_wait_completion(channel, command, prompt_patterns, timeout=120, task_description=""):
-                    self.signals.update_log.emit(f"[{self.remote_ip}] Envoi de la commande: {command.strip()}")
-                    channel.send(command)
-                    start_time = time.time()
-                    output = ""
-                    command_completed = False
-                    last_progress_time = start_time
-                    progress_update_interval = 2
-                    
-                    while not command_completed and (time.time() - start_time) < timeout:
-                        time.sleep(0.5)
-                        if channel.recv_ready():
-                            chunk = channel.recv(9999).decode("utf-8", errors="ignore")
-                            output += chunk
-                            if len(chunk) > 10:
-                                self.signals.update_log.emit(f"[{self.remote_ip}] Réception: {chunk}")
-                            for pattern in prompt_patterns:
-                                if pattern in output.lower():
-                                    command_completed = True
-                                    break
-                        current_time = time.time()
-                        if current_time - last_progress_time >= progress_update_interval:
-                            elapsed_time = current_time - start_time
-                            progress_percent = min(int((elapsed_time / timeout) * 100), 99)
-                            progress_message = f"{task_description} en cours..."
-                            self.signals.progress_update.emit(self.remote_ip, progress_message, progress_percent)
-                            last_progress_time = current_time
-                    
-                    if command_completed:
-                        self.signals.progress_update.emit(self.remote_ip, f"{task_description} terminé", 100)
-                    else:
-                        self.signals.update_log.emit(f"[{self.remote_ip}] Délai d'attente dépassé pour la commande: {command.strip()}")
-                    
-                    return output
-                
-                prompt_patterns = ["#", ">", "confirm", "[y/n]", "[y/N]", "done", "completed", "finished"]
-                
-                self.signals.update_log.emit(f"[{self.remote_ip}] Lancement du nettoyage du firewall...")
-                self.signals.progress_update.emit(self.remote_ip, "Nettoyage du firewall", 0)
-                output = send_command_and_wait_completion(channel, "cleanfw -c -s -l\n", prompt_patterns, 
-                                                          timeout=180, task_description="Nettoyage du firewall")
-                
-                if "confirm" in output.lower() or "[y/n]" in output.lower() or "[y/N]" in output:
-                    self.signals.update_log.emit(f"[{self.remote_ip}] Confirmation de nettoyage demandée...")
-                    output = send_command_and_wait_completion(channel, "y\n", prompt_patterns, 
-                                                              timeout=180, task_description="Confirmation de nettoyage")
-                
-                self.signals.update_log.emit(f"[{self.remote_ip}] Restauration de la configuration par défaut...")
-                self.signals.progress_update.emit(self.remote_ip, "Restauration de la configuration", 0)
-                output = send_command_and_wait_completion(channel, "defaultconfig -L -r -f -p -c\n", prompt_patterns, 
-                                                          timeout=300, task_description="Restauration de la configuration")
-                
-                if "confirm" in output.lower() or "[y/n]" in output.lower() or "[y/N]" in output:
-                    self.signals.update_log.emit(f"[{self.remote_ip}] Confirmation de configuration par défaut demandée...")
-                    output = send_command_and_wait_completion(channel, "y\n", prompt_patterns, 
-                                                              timeout=300, task_description="Confirmation de restauration")
-                
-                self.signals.update_log.emit(f"[{self.remote_ip}] Finalisation de la restauration...")
-                self.signals.progress_update.emit(self.remote_ip, "Finalisation de la restauration", 95)
-                time.sleep(10)
-                
-                self.signals.update_log.emit(f"[{self.remote_ip}] Restauration terminée avec succès!")
-                self.signals.progress_update.emit(self.remote_ip, "Restauration terminée", 100)
-                
-                time.sleep(2)
-                try:
-                    channel.close()
-                    ssh.close()
-                    self.signals.update_log.emit(f"[{self.remote_ip}] Connexion fermée")
-                except:
-                    self.signals.update_log.emit(f"[{self.remote_ip}] La connexion a été interrompue")
-                
-                self.signals.finished.emit(f"Réinitialisation réussie pour {self.remote_ip}")
-                return
-            
-            ssh.close()
-            if not confirmed:
-                raise RuntimeError("l'équipement n'a pas demandé la confirmation du redémarrage, vérifiez son état")
-            self.signals.update_log.emit(f"[{self.remote_ip}] Redémarrage en cours...")
-            self.signals.finished.emit(f"Réinitialisation réussie pour {self.remote_ip}")
-            
-        except Exception as e:
-            error_msg = f"[{self.remote_ip}] Erreur : {str(e)}"
-            self.signals.update_log.emit(error_msg)
-            self.signals.finished.emit(f"Erreur pour {self.remote_ip} : {e}")
-
-# ----- BACKUP WORKER -----
-class BackupWorkerSignals(QObject):
+class WorkerSignals(QObject):
     finished = pyqtSignal(str)
     update_log = pyqtSignal(str)
+    progress_update = pyqtSignal(str, str, int)  # IP, message, pourcentage
 
-class BackupWorker(QRunnable):
-    def __init__(self, remote_ip, username, password, local_folder):
+
+class SSHWorker(QRunnable):
+    """Ouvre une session SSH et y exécute work(), qui renvoie le message de réussite"""
+    def __init__(self, remote_ip, username, password):
         super().__init__()
         self.remote_ip = remote_ip
         self.username = username
         self.password = password
-        self.local_folder = local_folder
-        self.signals = BackupWorkerSignals()
+        self.signals = WorkerSignals()
 
-    def send_command_and_log(self, channel, command, delay=1, expect_response=True):
-        log_message = f"[{self.remote_ip}] Envoi de la commande: {command.strip()}"
-        self.signals.update_log.emit(log_message)
+    def log(self, message):
+        self.signals.update_log.emit(f"[{self.remote_ip}] {message}")
+
+    def receive(self, channel, label="Réponse reçue"):
+        if not channel.recv_ready():
+            return ""
+        output = channel.recv(9999).decode("utf-8", errors="ignore")
+        self.log(f"{label}:\n{output}")
+        return output
+
+    def send(self, channel, command, delay):
+        self.log(f"Envoi de la commande: {command.strip()}")
         channel.send(command)
         time.sleep(delay)
+        return self.receive(channel)
+
+    def run(self):
+        ssh = paramiko.SSHClient()
+        try:
+            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            self.log("Tentative de connexion...")
+            ssh.connect(self.remote_ip, username=self.username, password=self.password, timeout=10)
+            self.log("Connecté")
+            channel = ssh.invoke_shell()
+            time.sleep(1)
+            self.receive(channel, "État initial")
+            message = self.work(channel)
+        except Exception as e:
+            self.log(f"Erreur : {e}")
+            message = f"Erreur pour {self.remote_ip} : {e}"
+        finally:
+            ssh.close()
+        self.signals.finished.emit(message)
+
+
+class ResetWorker(SSHWorker):
+    def __init__(self, remote_ip, username, password, device_type):
+        super().__init__(remote_ip, username, password)
+        self.device_type = device_type  # « Routeur », « Switch » ou « Stormshield »
+
+    def work(self, channel):
+        if self.device_type == "Stormshield":
+            self.reset_stormshield(channel)
+        else:
+            self.reset_cisco(channel)
+        return f"Réinitialisation réussie pour {self.remote_ip}"
+
+    def confirm_reload(self, channel, output):
+        if "proceed with reload" not in output.lower() and "[confirm]" not in output:
+            return False
+        self.log("Confirmation du redémarrage...")
+        channel.send("\n")
+        time.sleep(1)
+        return True
+
+    def reset_cisco(self, channel):
+        router = self.device_type == "Routeur"
+        if not router:
+            output = self.send(channel, "delete vlan.dat\n", 2)
+            if "delete filename" in output.lower() or "[vlan.dat]?" in output:
+                output = self.send(channel, "\n", 3)
+            if "delete flash:" in output.lower() or "[confirm]" in output:
+                self.send(channel, "\n", 5)
+        self.log("Suppression de la configuration de démarrage...")
+        output = self.send(channel, "erase startup-config\n", 2)
+        if "confirm" in output.lower():
+            self.send(channel, "y\n" if router and "[confirm]" not in output else "\n", 5)
+        self.log("Lancement du redémarrage...")
+        output = self.send(channel, "reload\n", 2)
+        if "save" in output.lower() or "system configuration has been modified" in output.lower():
+            output = self.send(channel, "n\n", 3)
+        confirmed = self.confirm_reload(channel, output)
+        if router:  # La demande de confirmation peut arriver en retard
+            time.sleep(2)
+            confirmed = self.confirm_reload(channel, self.receive(channel)) or confirmed
+        if not confirmed:
+            raise RuntimeError("l'équipement n'a pas demandé la confirmation du redémarrage, vérifiez son état")
+        self.log("Redémarrage en cours...")
+
+    def reset_stormshield(self, channel):
+        for command, timeout, task in (("cleanfw -c -s -l\n", 180, "Nettoyage du firewall"),
+                                       ("defaultconfig -L -r -f -p -c\n", 300, "Restauration de la configuration")):
+            self.signals.progress_update.emit(self.remote_ip, task, 0)
+            output = self.send_and_wait(channel, command, timeout, task).lower()
+            if "confirm" in output or "[y/n]" in output:
+                self.send_and_wait(channel, "y\n", timeout, f"Confirmation : {task.lower()}")
+        self.signals.progress_update.emit(self.remote_ip, "Finalisation de la restauration", 95)
+        time.sleep(12)
+        self.log("Restauration terminée avec succès !")
+        self.signals.progress_update.emit(self.remote_ip, "Restauration terminée", 100)
+
+    def send_and_wait(self, channel, command, timeout, task):
+        """Envoie une commande longue et attend un prompt, une question ou un mot de fin"""
+        self.log(f"Envoi de la commande: {command.strip()}")
+        channel.send(command)
         output = ""
-        if expect_response and channel.recv_ready():
-            output = channel.recv(9999).decode("utf-8", errors="ignore")
-            log_message = f"[{self.remote_ip}] Réponse reçue:\n{output}"
-            self.signals.update_log.emit(log_message)
+        start = reported = time.time()
+        while time.time() - start < timeout:
+            time.sleep(0.5)
+            output += self.receive(channel)
+            if any(word in output.lower() for word in ("#", ">", "confirm", "[y/n]", "done", "completed", "finished")):
+                self.signals.progress_update.emit(self.remote_ip, f"{task} terminé", 100)
+                return output
+            if time.time() - reported >= 2:
+                reported = time.time()
+                self.signals.progress_update.emit(self.remote_ip, f"{task} en cours...", min(int((reported - start) / timeout * 100), 99))
+        self.log(f"Délai d'attente dépassé pour la commande: {command.strip()}")
         return output
+
+
+class BackupWorker(SSHWorker):
+    def __init__(self, remote_ip, username, password, local_folder):
+        super().__init__(remote_ip, username, password)
+        self.local_folder = local_folder
 
     def read_running_config(self, channel, timeout=30):
         """Lit « show running-config » jusqu'au prompt : une lecture unique tronque les grosses configs"""
@@ -443,294 +311,229 @@ class BackupWorker(QRunnable):
                 time.sleep(0.1)
         raise RuntimeError("configuration reçue incomplète, sauvegarde annulée")
 
-    def run(self):
-        try:
-            ssh = paramiko.SSHClient()
-            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            self.signals.update_log.emit(f"[{self.remote_ip}] Tentative de connexion...")
-            ssh.connect(self.remote_ip, username=self.username, password=self.password, timeout=10)
-            self.signals.update_log.emit(f"[{self.remote_ip}] Connecté")
-            
-            channel = ssh.invoke_shell()
-            time.sleep(1)
-            if channel.recv_ready():
-                channel.recv(9999)
-            
-            output = self.send_command_and_log(channel, "show running-config | include hostname\n", delay=2)
-            hostname = "equipement"
-            for line in output.splitlines():
-                if "hostname" in line.lower():
-                    parts = line.split()
-                    for i in range(len(parts)):
-                        if parts[i].lower() == "hostname" and i+1 < len(parts):
-                            hostname = parts[i+1].strip()
-                            break
-            self.signals.update_log.emit(f"[{self.remote_ip}] Hostname détecté: {hostname}")
-            
-            date_str = datetime.now().strftime("%d_%m_%Y")
-            # L'IP distingue deux équipements de même nom ; le nom vient de l'équipement, il ne doit pas former un chemin
-            backup_filename = re.sub(r"[^\w.-]", "-", f"{hostname}_{self.remote_ip}_{date_str}") + ".txt"
-            date_folder = datetime.now().strftime('%d-%m-%Y')
-            backup_path = os.path.join(self.local_folder, date_folder)
-            os.makedirs(backup_path, exist_ok=True)
-            local_file_path = os.path.join(backup_path, backup_filename)
-            
-            temp_file = local_file_path + ".tmp"
-            self.send_command_and_log(channel, "terminal length 0\n", delay=1)
-            output = self.read_running_config(channel)
-            self.signals.update_log.emit(f"[{self.remote_ip}] Sauvegarde de la configuration en cours...")
-            with open(temp_file, "w", encoding="utf-8") as f:
-                f.write(output)
-            os.replace(temp_file, local_file_path)
-            self.signals.update_log.emit(f"[{self.remote_ip}] Configuration sauvegardée dans: {local_file_path}")
-            
-            channel.close()
-            ssh.close()
-            self.signals.update_log.emit(f"[{self.remote_ip}] Connexion fermée")
-            self.signals.finished.emit(f"Backup réussi pour {self.remote_ip} :\n{local_file_path}")
-        except Exception as e:
-            error_msg = f"[{self.remote_ip}] Erreur : {str(e)}"
-            self.signals.update_log.emit(error_msg)
-            self.signals.finished.emit(f"Erreur pour {self.remote_ip} : {e}")
+    def work(self, channel):
+        output = self.send(channel, "show running-config | include hostname\n", 2)
+        match = re.search(r"^\s*hostname[ \t]+(\S+)", output, re.IGNORECASE | re.MULTILINE)
+        hostname = match[1] if match else "equipement"
+        self.log(f"Hostname détecté: {hostname}")
+        now = datetime.now()
+        # L'IP distingue deux équipements de même nom ; le nom vient de l'équipement, il ne doit pas former un chemin
+        filename = re.sub(r"[^\w.-]", "-", f"{hostname}_{self.remote_ip}_{now:%d_%m_%Y}") + ".txt"
+        folder = os.path.join(self.local_folder, f"{now:%d-%m-%Y}")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, filename)
+        self.send(channel, "terminal length 0\n", 1)
+        config = self.read_running_config(channel)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            f.write(config)
+        os.replace(path + ".tmp", path)
+        self.log(f"Configuration sauvegardée dans: {path}")
+        return f"Backup réussi pour {self.remote_ip} :\n{path}"
 
-#########################
-# INTERFACE PRINCIPALE
-#########################
+
+class TaskDialog(QDialog):
+    """Ajout d'une tâche, ou modification de celle qui est fournie"""
+    def __init__(self, parent, task=None):
+        super().__init__(parent)
+        self.task = task
+        self.setWindowTitle(f"Modifier la tâche: {task.task_id}" if task else "Ajouter une tâche planifiée")
+        self.setMinimumWidth(450)
+        form = QFormLayout(self)
+        self.id_edit = field(form, "ID de la tâche :")
+        self.id_edit.setReadOnly(bool(task))
+        self.devices_edit = field(form, "Équipements :", "ex: 192.168.1.1, 10.0.0.1")
+        self.username_edit = field(form, "Utilisateur :")
+        self.password_edit = field(form, "Mot de passe :", password=True)
+        self.folder_edit = folder_field(form, "Dossier sauvegarde :")
+        self.frequency_combo = QComboBox()
+        for key, (label, _) in FREQUENCIES.items():
+            self.frequency_combo.addItem(label.format("X").replace("(s)", "s"), key)
+        form.addRow("Fréquence :", self.frequency_combo)
+        self.interval_edit = field(form, "Intervalle :")
+        self.date_edit = field(form, "Prochaine exécution :" if task else "Première exécution :")
+        self.enabled_check = QCheckBox("Activer la tâche")
+        form.addRow("", self.enabled_check)
+        now = datetime.now()
+        shown = task or ScheduledTask(f"Task_{now:%Y%m%d_%H%M%S}", "backup", [], "minutes", 1, next_run=now.strftime(DATE_FORMAT))
+        self.id_edit.setText(shown.task_id)
+        self.devices_edit.setText(", ".join(shown.device_ips))
+        self.username_edit.setText(shown.username)
+        self.password_edit.setText(shown.password)
+        self.folder_edit.setText(shown.local_folder)
+        self.frequency_combo.setCurrentIndex(self.frequency_combo.findData(shown.schedule_type))
+        self.interval_edit.setText(str(shown.interval))
+        self.date_edit.setText(shown.next_run)
+        self.enabled_check.setChecked(shown.enabled)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.validate)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def validate(self):
+        """Laisse la saisie ouverte tant qu'elle est invalide"""
+        task_id, ips, folder = self.id_edit.text().strip(), split_ips(self.devices_edit.text()), self.folder_edit.text().strip()
+        date, interval = self.date_edit.text().strip(), self.interval_edit.text().strip()
+        error = ""
+        try:
+            parse_run_date(date)
+        except ValueError:
+            error = "Date attendue sous la forme 2026-01-31 22:00:00."
+        if not task_id or not ips:
+            error = "ID et au moins une IP sont requis."
+        elif not folder:
+            error = "Un dossier est requis pour la sauvegarde."
+        if error:
+            QMessageBox.warning(self, "Erreur", error)
+            return
+        self.task = ScheduledTask(task_id, "backup", ips, self.frequency_combo.currentData(),
+                                  max(1, int(interval)) if interval.isdigit() else 1, folder, self.username_edit.text().strip(),
+                                  self.password_edit.text().strip(), self.enabled_check.isChecked(),
+                                  self.task and self.task.last_run, date)
+        self.accept()
+
+
+def folder_field(form, label, placeholder=""):
+    """Champ de dossier avec son bouton Parcourir"""
+    edit = QLineEdit()
+    edit.setPlaceholderText(placeholder)
+
+    def browse():
+        folder = QFileDialog.getExistingDirectory(edit, "Sélectionnez le répertoire de sauvegarde")
+        if folder:
+            edit.setText(folder)
+
+    row = QHBoxLayout()
+    row.addWidget(edit)
+    row.addWidget(button("Parcourir...", browse))
+    form.addRow(label, row)
+    return edit
+
 
 class GenerateurConfigWidget(QWidget):
     scheduler_log = pyqtSignal(str)  # Émis depuis le thread du planificateur
 
-    def __init__(self, parent=None, tasks_file=None):
-        super().__init__(parent)
+    def __init__(self, tasks_file=None):
+        super().__init__()
         self.threadpool = QThreadPool()
-        self.threadpool.setMaxThreadCount(5)  # Limiter pour éviter la surcharge
+        self.threadpool.setMaxThreadCount(5)
         self.reset_results = []
+        self.reset_rows = {}
         self.backup_results = []
         self.backup_total = 0
-        
-        # Création de l'inventaire minimal et du gestionnaire de planification
-        self.device_inventory = DeviceInventory()
         # En file d'attente : le chargement écrit dans un journal qui n'existe pas encore
-        self.scheduler_log.connect(self.update_log, Qt.QueuedConnection)
-        self.schedule_manager = ScheduleManager(self.device_inventory, self.scheduler_log.emit, tasks_file)
-        self.initUI()
+        self.scheduler_log.connect(self.log, Qt.QueuedConnection)
+        self.schedule_manager = ScheduleManager(self.scheduler_log.emit, tasks_file)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.build_reset_tab(), "Réinitialisation")
+        self.tabs.addTab(self.build_backup_tab(), "Sauvegarde")
+        self.tabs.addTab(self.build_schedule_tab(), "Planifications")
+        self.tabs.addTab(self.build_log_tab(), "Journaux")
+        self.tabs.currentChanged.connect(self.refresh_scheduled_tasks)  # Dates mises à jour par le planificateur
+        QVBoxLayout(self).addWidget(self.tabs)
         self.schedule_manager.start_scheduler()
 
-    def initUI(self):
-        main_layout = QVBoxLayout(self)
-        self.tabs = QTabWidget()
-        # Onglets existants
-        self.tabs.addTab(self.initResetTab(), "Réinitialisation")
-        self.tabs.addTab(self.initBackupTab(), "Sauvegarde")
-        self.tabs.addTab(self.initPlannificationsTab(), "Planifications")
-        self.tabs.addTab(self.initLogTab(), "Journaux")
-        self.tabs.currentChanged.connect(self.refresh_scheduled_tasks)  # Dates mises à jour par le planificateur
-        main_layout.addWidget(self.tabs)
-
-    # ----- Onglet Réinitialisation -----
-    def initResetTab(self):
+    def build_reset_tab(self):
         tab = QWidget()
-        layout = QVBoxLayout(tab)
         tab.setMaximumWidth(FORM_WIDTH)
+        layout = QVBoxLayout(tab)
         group = QGroupBox("Équipements à réinitialiser")
         form = QFormLayout(group)
-        self.reset_ip_edit = QLineEdit()
-        self.reset_ip_edit.setPlaceholderText("ex: 192.168.1.1, 10.1.1.1")
-        form.addRow("Adresses IP (virgule séparée) :", self.reset_ip_edit)
-        self.reset_username_edit = QLineEdit()
-        form.addRow("Nom d'utilisateur :", self.reset_username_edit)
-        self.reset_password_edit = QLineEdit()
-        self.reset_password_edit.setEchoMode(QLineEdit.Password)
-        form.addRow("Mot de passe :", self.reset_password_edit)
+        self.reset_ip_edit = field(form, "Adresses IP (virgule séparée) :", "ex: 192.168.1.1, 10.1.1.1")
+        self.reset_username_edit = field(form, "Nom d'utilisateur :")
+        self.reset_password_edit = field(form, "Mot de passe :", password=True)
         self.device_type_combo = QComboBox()
         self.device_type_combo.addItems(["Routeur", "Switch", "Stormshield"])
-        self.device_type_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         form.addRow("Type d'équipement :", self.device_type_combo)
         self.reset_confirm_checkbox = QCheckBox("Confirmer la réinitialisation (action irréversible)")
         form.addRow("Confirmation :", self.reset_confirm_checkbox)
         layout.addWidget(group)
-        self.reset_execute_btn = QPushButton("Exécuter la réinitialisation via SSH")
-        self.reset_execute_btn.setObjectName("resetExecuteButton")
-        self.reset_execute_btn.clicked.connect(self.reset_config_ssh)
-        layout.addWidget(self.reset_execute_btn, 0, Qt.AlignLeft)
+        layout.addWidget(button("Exécuter la réinitialisation via SSH", self.reset_config_ssh, name="resetExecuteButton"), 0, Qt.AlignLeft)
         self.reset_progress_bar = QProgressBar()
         self.reset_progress_bar.setValue(0)
         layout.addWidget(self.reset_progress_bar)
+        self.stormshield_group = QGroupBox("Progression des restaurations Stormshield")
+        self.stormshield_form = QFormLayout(self.stormshield_group)
+        self.stormshield_group.hide()
+        layout.addWidget(self.stormshield_group)
         layout.addStretch()
         return tab
 
     def reset_config_ssh(self):
-        ips_text = self.reset_ip_edit.text().strip()
-        username = self.reset_username_edit.text().strip()
-        password = self.reset_password_edit.text().strip()
-        device_type = self.device_type_combo.currentText()
-        confirm = self.reset_confirm_checkbox.isChecked()
-        
-        if not ips_text or not username or not password:
+        ips, device_type = split_ips(self.reset_ip_edit.text()), self.device_type_combo.currentText()
+        username, password = self.reset_username_edit.text().strip(), self.reset_password_edit.text().strip()
+        if not ips or not username or not password:
             QMessageBox.warning(self, "Erreur", "Tous les champs doivent être renseignés.")
             return
-        if not confirm:
+        if not self.reset_confirm_checkbox.isChecked():
             QMessageBox.warning(self, "Confirmation", "Veuillez confirmer la réinitialisation.")
             return
-        
-        ips = [ip.strip() for ip in ips_text.split(",") if ip.strip()]
-        if not ips:
-            QMessageBox.warning(self, "Erreur", "Veuillez saisir au moins une adresse IP valide.")
-            return
-        
-        if device_type.lower() == "stormshield":
-            if hasattr(self, 'stormshield_progress_frame') and self.stormshield_progress_frame:
-                self.stormshield_progress_frame.deleteLater()
-            
-            self.stormshield_progress_frame = QFrame()
-            self.stormshield_progress_frame.setFrameShape(QFrame.Box)
-            self.stormshield_progress_frame.setFrameShadow(QFrame.Sunken)
-            self.stormshield_progress_layout = QVBoxLayout(self.stormshield_progress_frame)
-            
-            title_label = QLabel("Progression des restaurations Stormshield")
-            title_label.setAlignment(Qt.AlignCenter)
-            title_label.setProperty("role", "heading")
-            self.stormshield_progress_layout.addWidget(title_label)
-            
-            self.stormshield_progress_bars = {}
-            
-            for ip in ips:
-                ip_frame = QFrame()
-                ip_frame.setFrameShape(QFrame.StyledPanel)
-                ip_layout = QVBoxLayout(ip_frame)
-                
-                ip_label = QLabel(f"Équipement: {ip}")
-                ip_layout.addWidget(ip_label)
-                
-                progress_bar = QProgressBar()
-                progress_bar.setRange(0, 100)
-                progress_bar.setValue(0)
-                progress_bar.setTextVisible(True)
-                progress_bar.setFormat("%p% complété")
-                ip_layout.addWidget(progress_bar)
-                
-                status_label = QLabel("En attente de démarrage...")
-                status_label.setAlignment(Qt.AlignCenter)
-                ip_layout.addWidget(status_label)
-                
-                self.stormshield_progress_layout.addWidget(ip_frame)
-                self.stormshield_progress_bars[ip] = {
-                    'bar': progress_bar,
-                    'label': status_label
-                }
-            
-            reset_tab_layout = self.tabs.widget(0).layout()
-            reset_tab_layout.insertWidget(reset_tab_layout.count() - 1, self.stormshield_progress_frame)
-        
-        self.tabs.setCurrentIndex(self.tabs.count() - 1)
-        self.log_text.clear()
-        self.log_text.append("=== DÉBUT DE LA RÉINITIALISATION ===")
-        
-        total = len(ips)
-        self.reset_progress_bar.setMaximum(total)
+        while self.stormshield_form.rowCount():
+            self.stormshield_form.removeRow(0)
+        self.reset_rows = {}
+        self.stormshield_group.setVisible(device_type == "Stormshield")
+        self.start_log("=== DÉBUT DE LA RÉINITIALISATION ===")
+        self.reset_progress_bar.setMaximum(len(ips))
         self.reset_progress_bar.setValue(0)
         self.reset_results = []
-        
-        # Le threadpool met en attente les équipements au-delà de 5
         for ip in ips:
             worker = ResetWorker(ip, username, password, device_type)
             worker.signals.finished.connect(self.on_reset_finished)
-            worker.signals.update_log.connect(self.update_log)
-            if device_type.lower() == "stormshield":
+            worker.signals.update_log.connect(self.log)
+            if device_type == "Stormshield":
+                progress, status = QProgressBar(), QLabel("En attente de démarrage...")
+                progress.setValue(0)
+                self.stormshield_form.addRow(ip, progress)
+                self.stormshield_form.addRow("", status)
+                self.reset_rows[ip] = progress, status
                 worker.signals.progress_update.connect(self.update_stormshield_progress)
             self.threadpool.start(worker)
 
-    def update_stormshield_progress(self, ip, message, progress_value):
-        if hasattr(self, 'stormshield_progress_bars') and ip in self.stormshield_progress_bars:
-            progress_bar = self.stormshield_progress_bars[ip]['bar']
-            status_label = self.stormshield_progress_bars[ip]['label']
-            
-            progress_bar.setValue(progress_value)
-            status_label.setText(message)
-            
-            if progress_value == 100:
-                set_state(status_label, "ok")
-            
-            if progress_value % 25 == 0 or progress_value == 100:
-                self.log_text.append(f"[{ip}] {message} - {progress_value}%")
+    def update_stormshield_progress(self, ip, message, percent):
+        if ip in self.reset_rows:
+            progress, status = self.reset_rows[ip]
+            progress.setValue(percent)
+            status.setText(message)
+            set_state(status, "ok" if percent == 100 else "idle")
 
     def on_reset_finished(self, message):
         self.reset_results.append(message)
-        current_count = len(self.reset_results)
-        self.reset_progress_bar.setValue(current_count)
-        
-        if current_count == self.reset_progress_bar.maximum():
-            summary = "\n".join(self.reset_results)
-            self.log_text.append("=== FIN DE LA RÉINITIALISATION ===")
-            QMessageBox.information(self, "Réinitialisations terminées", summary)
+        self.reset_progress_bar.setValue(len(self.reset_results))
+        if len(self.reset_results) == self.reset_progress_bar.maximum():
+            self.log("=== FIN DE LA RÉINITIALISATION ===")
+            QMessageBox.information(self, "Réinitialisations terminées", "\n".join(self.reset_results))
 
-    # ----- Onglet Sauvegarde -----
-    def initBackupTab(self):
+    def build_backup_tab(self):
         tab = QWidget()
-        main_layout = QVBoxLayout(tab)
         tab.setMaximumWidth(FORM_WIDTH)
+        layout = QVBoxLayout(tab)
         group = QGroupBox("Équipements à sauvegarder")
         form = QFormLayout(group)
-        self.backup_ip_edit = QLineEdit()
-        self.backup_ip_edit.setPlaceholderText("ex: 192.168.1.1, 10.1.1.1")
-        form.addRow("Adresses IP (virgule séparée) :", self.backup_ip_edit)
-        self.backup_username_edit = QLineEdit()
-        form.addRow("Nom d'utilisateur :", self.backup_username_edit)
-        self.backup_password_edit = QLineEdit()
-        self.backup_password_edit.setEchoMode(QLineEdit.Password)
-        form.addRow("Mot de passe :", self.backup_password_edit)
-        backup_folder_layout = QHBoxLayout()
-        self.backup_folder_edit = QLineEdit()
-        self.backup_folder_edit.setPlaceholderText("Chemin du dossier de sauvegarde local")
-        backup_folder_layout.addWidget(self.backup_folder_edit)
-        self.browse_btn = QPushButton("Parcourir...")
-        self.browse_btn.setObjectName("browseButton")
-        self.browse_btn.clicked.connect(self.browse_backup_folder)
-        backup_folder_layout.addWidget(self.browse_btn)
-        form.addRow("Répertoire local :", backup_folder_layout)
-        main_layout.addWidget(group)
-        exec_layout = QHBoxLayout()
-        self.execute_backup_btn = QPushButton("Exécuter la sauvegarde via SCP")
-        self.execute_backup_btn.setObjectName("executeBackupButton")
-        self.execute_backup_btn.clicked.connect(self.backup_config_scp)
-        exec_layout.addWidget(self.execute_backup_btn)
-        self.enable_scp_btn = QPushButton("Générer configuration SCP")
-        self.enable_scp_btn.setObjectName("generateSCPButton")
-        self.enable_scp_btn.clicked.connect(self.generate_scp_activation_config)
-        exec_layout.addWidget(self.enable_scp_btn)
-        exec_layout.addStretch()
-        main_layout.addLayout(exec_layout)
-        scp_label = QLabel("Attention : SCP doit être activé")
-        scp_label.setProperty("role", "hint")
-        main_layout.addWidget(scp_label)
+        self.backup_ip_edit = field(form, "Adresses IP (virgule séparée) :", "ex: 192.168.1.1, 10.1.1.1")
+        self.backup_username_edit = field(form, "Nom d'utilisateur :")
+        self.backup_password_edit = field(form, "Mot de passe :", password=True)
+        self.backup_folder_edit = folder_field(form, "Répertoire local :", "Chemin du dossier de sauvegarde local")
+        layout.addWidget(group)
+        actions = QHBoxLayout()
+        actions.addWidget(button("Exécuter la sauvegarde via SCP", self.backup_config_scp, name="executeBackupButton"))
+        actions.addWidget(button("Générer configuration SCP", self.save_scp_config))
+        actions.addStretch()
+        layout.addLayout(actions)
+        hint = QLabel("Attention : SCP doit être activé")
+        hint.setProperty("role", "hint")
+        layout.addWidget(hint)
         self.backup_progress_bar = QProgressBar()
         self.backup_progress_bar.setValue(0)
-        main_layout.addWidget(self.backup_progress_bar)
-        main_layout.addStretch()
+        layout.addWidget(self.backup_progress_bar)
+        layout.addStretch()
         return tab
 
-    def browse_backup_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, "Sélectionnez le répertoire de sauvegarde")
-        if folder:
-            self.backup_folder_edit.setText(folder)
-
     def backup_config_scp(self):
-        ips_text = self.backup_ip_edit.text().strip()
-        username = self.backup_username_edit.text().strip()
-        password = self.backup_password_edit.text().strip()
-        local_folder = self.backup_folder_edit.text().strip()
-        if not ips_text or not username or not password or not local_folder:
+        ips, folder = split_ips(self.backup_ip_edit.text()), self.backup_folder_edit.text().strip()
+        username, password = self.backup_username_edit.text().strip(), self.backup_password_edit.text().strip()
+        if not ips or not username or not password or not folder:
             QMessageBox.warning(self, "Erreur", "Tous les champs doivent être renseignés.")
-            return
-        ips = [ip.strip() for ip in ips_text.split(",") if ip.strip()]
-        if not ips:
-            QMessageBox.warning(self, "Erreur", "Veuillez saisir au moins une adresse IP valide.")
-            return
-        if self.backups_running():
-            return
-        self.tabs.setCurrentIndex(self.tabs.count() - 1)
-        self.log_text.clear()
-        self.start_backups(ips, username, password, local_folder)
+        elif not self.backups_running():
+            self.start_backups(ips, username, password, folder)
 
     def backups_running(self):
         """Une seule série à la fois : deux séries mélangeraient leurs bilans"""
@@ -739,425 +542,106 @@ class GenerateurConfigWidget(QWidget):
             QMessageBox.warning(self, "Sauvegarde en cours", "Attendez la fin de la sauvegarde en cours.")
         return running
 
-    def start_backups(self, ips, username, password, local_folder):
-        self.log_text.append("=== DÉBUT DE LA SAUVEGARDE ===")
+    def start_backups(self, ips, username, password, folder):
+        self.start_log("=== DÉBUT DE LA SAUVEGARDE ===")
         self.backup_progress_bar.setMaximum(len(ips))
         self.backup_progress_bar.setValue(0)
         self.backup_results = []
         self.backup_total = len(ips)
         for ip in ips:
-            worker = BackupWorker(ip, username, password, local_folder)
+            worker = BackupWorker(ip, username, password, folder)
             worker.signals.finished.connect(self.on_backup_finished)
-            worker.signals.update_log.connect(self.update_log)
+            worker.signals.update_log.connect(self.log)
             self.threadpool.start(worker)
 
     def on_backup_finished(self, message):
         self.backup_results.append(message)
-        current_count = len(self.backup_results)
-        self.backup_progress_bar.setValue(current_count)
-        if current_count == self.backup_total:
-            summary = "\n".join(self.backup_results)
-            self.log_text.append("=== FIN DE LA SAUVEGARDE ===")
-            QMessageBox.information(self, "Sauvegardes terminées", summary)
+        self.backup_progress_bar.setValue(len(self.backup_results))
+        if len(self.backup_results) == self.backup_total:
+            self.log("=== FIN DE LA SAUVEGARDE ===")
+            QMessageBox.information(self, "Sauvegardes terminées", "\n".join(self.backup_results))
 
-    def generate_scp_activation_config(self):
-        config_scp = """
-conf t
-ip scp server enable
-aaa new-model
-aaa authentication login default local
-aaa authorization exec default local
-aaa authentication attempts login 3
-"""
-        file_name, _ = QFileDialog.getSaveFileName(self, "Sauvegarder la configuration SCP", "", "Fichiers texte (*.txt);;Tous les fichiers (*)")
-        if file_name:
-            try:
-                with open(file_name, "w", encoding="utf-8") as f:
-                    f.write(config_scp)
-                QMessageBox.information(self, "Succès", f"Configuration SCP sauvegardée dans {file_name}")
-            except Exception as e:
-                QMessageBox.warning(self, "Erreur", f"Erreur lors de la sauvegarde : {e}")
-        QMessageBox.information(self, "Configuration SCP", config_scp)
+    def save_scp_config(self):
+        save_text(self, SCP_CONFIG, "")
+        QMessageBox.information(self, "Configuration SCP", SCP_CONFIG)
 
-    # ----- Onglet Planifications -----
-    def initPlannificationsTab(self):
+    def build_schedule_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        header_label = QLabel("Tâches planifiées")
-        header_label.setProperty("role", "heading")
-        layout.addWidget(header_label)
-        self.tasks_table = QTableWidget()
-        self.tasks_table.setColumnCount(7)
-        self.tasks_table.setHorizontalHeaderLabels(["ID", "Type", "Équipements", "Fréquence", "Prochaine exécution", "Dernière exécution", "État"])
-        self.tasks_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.tasks_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        heading = QLabel("Tâches planifiées")
+        heading.setProperty("role", "heading")
+        layout.addWidget(heading)
+        self.tasks_table = make_table(
+            ["ID", "Type", "Équipements", "Fréquence", "Prochaine exécution", "Dernière exécution", "État"], (2,))
         layout.addWidget(self.tasks_table)
-        
-        # Correction : Ajout des boutons sous le tableau (dans layout, pas dans btn_layout)
-        btn_layout = QHBoxLayout()
-        self.add_task_btn = QPushButton("Ajouter tâche")
-        self.add_task_btn.setProperty("kind", "primary")
-        self.add_task_btn.clicked.connect(self.add_scheduled_task)
-        btn_layout.addWidget(self.add_task_btn)
-        self.edit_task_btn = QPushButton("Modifier tâche")
-        self.edit_task_btn.clicked.connect(self.edit_scheduled_task)
-        btn_layout.addWidget(self.edit_task_btn)
-        self.delete_task_btn = QPushButton("Supprimer tâche")
-        self.delete_task_btn.setProperty("kind", "danger")
-        self.delete_task_btn.clicked.connect(self.delete_scheduled_task)
-        btn_layout.addWidget(self.delete_task_btn)
-        self.toggle_task_btn = QPushButton("Activer/Désactiver")
-        self.toggle_task_btn.clicked.connect(self.toggle_scheduled_task)
-        btn_layout.addWidget(self.toggle_task_btn)
-        self.run_task_btn = QPushButton("Exécuter maintenant")
-        self.run_task_btn.clicked.connect(self.run_scheduled_task_now)
-        btn_layout.addWidget(self.run_task_btn)
-        btn_layout.addStretch()
-        layout.addLayout(btn_layout)
-        
+        actions = QHBoxLayout()
+        for label, action, kind in (("Ajouter tâche", self.edit_task, "primary"),
+                                    ("Modifier tâche", lambda: self.with_task(self.edit_task), None),
+                                    ("Supprimer tâche", lambda: self.with_task(self.delete_task), "danger"),
+                                    ("Activer/Désactiver", lambda: self.with_task(self.toggle_task), None),
+                                    ("Exécuter maintenant", lambda: self.with_task(self.run_task), None)):
+            actions.addWidget(button(label, action, kind))
+        actions.addStretch()
+        layout.addLayout(actions)
         self.refresh_scheduled_tasks()
         return tab
-
-    # Méthode pour parcourir et sélectionner un dossier pour une tâche planifiée
-    def browse_folder_for_task(self, folder_edit):
-        folder = QFileDialog.getExistingDirectory(self, "Sélectionnez le répertoire de sauvegarde")
-        if folder:
-            folder_edit.setText(folder)
 
     def refresh_scheduled_tasks(self):
         self.tasks_table.setRowCount(0)
         for task in self.schedule_manager.get_all_tasks():
-            row = self.tasks_table.rowCount()
-            self.tasks_table.insertRow(row)
-            self.tasks_table.setItem(row, 0, QTableWidgetItem(task.task_id))
-            task_type = "Sauvegarde" if task.task_type == "backup" else "Vérification"
-            self.tasks_table.setItem(row, 1, QTableWidgetItem(task_type))
-            if len(task.device_ips) > 3:
-                devices_text = f"{', '.join(task.device_ips[:3])}... ({len(task.device_ips)})"
-            else:
-                devices_text = ", ".join(task.device_ips)
-            self.tasks_table.setItem(row, 2, QTableWidgetItem(devices_text))
-            if task.schedule_type == "minutes":
-                freq_text = f"Toutes les {task.interval} minute(s)"
-            elif task.schedule_type == "hourly":
-                freq_text = f"Toutes les {task.interval} heure(s)"
-            elif task.schedule_type == "daily":
-                freq_text = f"Tous les {task.interval} jour(s)"
-            elif task.schedule_type == "weekly":
-                freq_text = f"Toutes les {task.interval} semaine(s)"
-            elif task.schedule_type == "monthly":
-                freq_text = f"Tous les {task.interval} mois"
-            else:
-                freq_text = f"{task.schedule_type} {task.interval}"
-            self.tasks_table.setItem(row, 3, QTableWidgetItem(freq_text))
-            next_run = task.next_run if task.next_run else "Non planifié"
-            self.tasks_table.setItem(row, 4, QTableWidgetItem(next_run))
-            last_run = task.last_run if task.last_run else "Jamais"
-            self.tasks_table.setItem(row, 5, QTableWidgetItem(last_run))
-            state = "Activé" if task.enabled else "Désactivé"
-            state_item = QTableWidgetItem(state)
-            state_item.setForeground(QColor("#5fd08a") if task.enabled else QColor("#9fb0bf"))
-            self.tasks_table.setItem(row, 6, state_item)
+            devices = ", ".join(task.device_ips[:3]) + (f"... ({len(task.device_ips)})" if len(task.device_ips) > 3 else "")
+            row = add_row(self.tasks_table, (task.task_id, "Sauvegarde", devices, FREQUENCIES[task.schedule_type][0].format(task.interval),
+                                             task.next_run, task.last_run or "Jamais", "Activé" if task.enabled else "Désactivé"))
+            self.tasks_table.item(row, 6).setForeground(QColor("#8fd06c" if task.enabled else "#b1b3a2"))
 
-    # ----------------------- MODIFICATIONS -----------------------
-    # Ajout d'une tâche planifiée toujours de type "sauvegarde"
-    def add_scheduled_task(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Ajouter une tâche planifiée")
-        dialog.setMinimumWidth(450)
-        layout = QVBoxLayout(dialog)
-        form = QFormLayout()
-        
-        task_id_edit = QLineEdit()
-        task_id_edit.setText(f"Task_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
-        form.addRow("ID de la tâche :", task_id_edit)
-        
-        # Suppression du sélecteur de type de tâche (toujours "sauvegarde")
-        
-        devices_edit = QLineEdit()
-        devices_edit.setPlaceholderText("ex: 192.168.1.1, 10.0.0.1")
-        form.addRow("Équipements :", devices_edit)
-        
-        username_edit = QLineEdit()
-        form.addRow("Utilisateur :", username_edit)
-        
-        password_edit = QLineEdit()
-        password_edit.setEchoMode(QLineEdit.Password)
-        form.addRow("Mot de passe :", password_edit)
-        
-        folder_layout = QHBoxLayout()
-        folder_edit = QLineEdit()
-        folder_layout.addWidget(folder_edit)
-        browse_folder_btn = QPushButton("Parcourir...")
-        browse_folder_btn.clicked.connect(lambda: self.browse_folder_for_task(folder_edit))
-        folder_layout.addWidget(browse_folder_btn)
-        form.addRow("Dossier sauvegarde :", folder_layout)
-        
-        schedule_type_combo = QComboBox()
-        schedule_type_combo.addItem("Toutes les X minutes", "minutes")
-        schedule_type_combo.addItem("Toutes les X heures", "hourly")
-        schedule_type_combo.addItem("Tous les X jours", "daily")
-        schedule_type_combo.addItem("Toutes les X semaines", "weekly")
-        schedule_type_combo.addItem("Tous les X mois", "monthly")
-        form.addRow("Fréquence :", schedule_type_combo)
-        
-        interval_spinbox = QLineEdit()
-        interval_spinbox.setText("1")
-        form.addRow("Intervalle :", interval_spinbox)
-        
-        first_run_edit = QLineEdit()
-        first_run_edit.setText(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-        form.addRow("Première exécution :", first_run_edit)
-        
-        enable_checkbox = QCheckBox("Activer la tâche immédiatement")
-        enable_checkbox.setChecked(True)
-        form.addRow("", enable_checkbox)
-        
-        layout.addLayout(form)
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        button_box.accepted.connect(dialog.accept)
-        button_box.rejected.connect(dialog.reject)
-        layout.addWidget(button_box)
-        
+    def with_task(self, action):
+        """Applique une action à la tâche sélectionnée, puis actualise la liste"""
+        row = self.tasks_table.currentRow()
+        if row < 0 or not self.tasks_table.selectedItems():
+            QMessageBox.warning(self, "Erreur", "Sélectionnez d'abord une tâche.")
+            return
+        action(self.schedule_manager.tasks[self.tasks_table.item(row, 0).text()])
+        self.refresh_scheduled_tasks()
+
+    def edit_task(self, task=None):
+        dialog = TaskDialog(self, task)
         if dialog.exec_() == QDialog.Accepted:
-            task_id = task_id_edit.text().strip()
-            task_type = "backup"  # Toujours de type "sauvegarde"
-            device_ips = [ip.strip() for ip in devices_edit.text().split(",") if ip.strip()]
-            username = username_edit.text().strip()
-            password = password_edit.text().strip()
-            local_folder = folder_edit.text().strip()
-            schedule_type = schedule_type_combo.currentData()
-            
-            try:
-                interval = max(1, int(interval_spinbox.text().strip()))
-            except ValueError:
-                interval = 1
-                
-            enabled = enable_checkbox.isChecked()
-            next_run = first_run_edit.text().strip()
-            try:
-                parse_run_date(next_run)
-            except ValueError:
-                ModernMessageBox.warning(self, "Erreur", "Date attendue sous la forme 2026-01-31 22:00:00.")
-                return
-            
-            if not task_id or not device_ips:
-                ModernMessageBox.warning(self, "Erreur", "ID et au moins une IP sont requis.")
-                return
-                
-            if not local_folder:
-                ModernMessageBox.warning(self, "Erreur", "Un dossier est requis pour la sauvegarde.")
-                return
-                
-            new_task = ScheduledTask(task_id, task_type, device_ips, schedule_type, interval,
-                                 local_folder, username, password, enabled, None, next_run)
-            self.schedule_manager.add_task(new_task)
+            self.schedule_manager.add_task(dialog.task)
             self.refresh_scheduled_tasks()
-            ModernMessageBox.information(self, "Tâche planifiée", f"Tâche {task_id} ajoutée.")
+        dialog.deleteLater()
 
-    # Modification de la fonction d'édition (toujours de type sauvegarde)
-    def edit_scheduled_task(self):
-        selected = self.tasks_table.selectedIndexes()
-        if not selected:
-            ModernMessageBox.warning(self, "Erreur", "Sélectionnez une tâche à modifier.")
-            return
-        row = selected[0].row()
-        task_id = self.tasks_table.item(row, 0).text()
-        task = self.schedule_manager.get_task(task_id)
-        if not task:
-            ModernMessageBox.warning(self, "Erreur", f"Tâche {task_id} introuvable.")
-            return
-            
-        dialog = QDialog(self)
-        dialog.setWindowTitle(f"Modifier la tâche: {task_id}")
-        dialog.setMinimumWidth(450)
-        layout = QVBoxLayout(dialog)
-        form = QFormLayout()
-        
-        task_id_edit = QLineEdit()
-        task_id_edit.setText(task.task_id)
-        task_id_edit.setReadOnly(True)
-        form.addRow("ID de la tâche :", task_id_edit)
-        
-        # Suppression du sélecteur de type de tâche (toujours "sauvegarde")
-        
-        devices_edit = QLineEdit()
-        devices_edit.setText(", ".join(task.device_ips))
-        form.addRow("Équipements :", devices_edit)
-        
-        username_edit = QLineEdit()
-        username_edit.setText(task.username)
-        form.addRow("Utilisateur :", username_edit)
-        
-        password_edit = QLineEdit()
-        password_edit.setText(task.password)
-        password_edit.setEchoMode(QLineEdit.Password)
-        form.addRow("Mot de passe :", password_edit)
-        
-        folder_layout = QHBoxLayout()
-        folder_edit = QLineEdit()
-        folder_edit.setText(task.local_folder)
-        folder_layout.addWidget(folder_edit)
-        browse_folder_btn = QPushButton("Parcourir...")
-        browse_folder_btn.clicked.connect(lambda: self.browse_folder_for_task(folder_edit))
-        folder_layout.addWidget(browse_folder_btn)
-        form.addRow("Dossier sauvegarde :", folder_layout)
-        
-        schedule_type_combo = QComboBox()
-        schedule_type_combo.addItem("Toutes les X minutes", "minutes")
-        schedule_type_combo.addItem("Toutes les X heures", "hourly")
-        schedule_type_combo.addItem("Tous les X jours", "daily")
-        schedule_type_combo.addItem("Toutes les X semaines", "weekly")
-        schedule_type_combo.addItem("Tous les X mois", "monthly")
-        stype_index = {"minutes":0, "hourly":1, "daily":2, "weekly":3, "monthly":4}.get(task.schedule_type, 0)
-        schedule_type_combo.setCurrentIndex(stype_index)
-        form.addRow("Fréquence :", schedule_type_combo)
-        
-        interval_edit = QLineEdit()
-        interval_edit.setText(str(task.interval))
-        form.addRow("Intervalle :", interval_edit)
-        
-        next_run_edit = QLineEdit()
-        next_run_edit.setText(task.next_run if task.next_run else "")
-        form.addRow("Prochaine exécution :", next_run_edit)
-        
-        enable_checkbox = QCheckBox("Activer la tâche")
-        enable_checkbox.setChecked(task.enabled)
-        form.addRow("", enable_checkbox)
-        
-        layout.addLayout(form)
-        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        button_box.accepted.connect(dialog.accept)
-        button_box.rejected.connect(dialog.reject)
-        layout.addWidget(button_box)
-        
-        if dialog.exec_() == QDialog.Accepted:
-            next_run = next_run_edit.text().strip()
-            try:
-                parse_run_date(next_run)
-            except ValueError:
-                ModernMessageBox.warning(self, "Erreur", "Date attendue sous la forme 2026-01-31 22:00:00.")
-                return
-            device_ips = [ip.strip() for ip in devices_edit.text().split(",") if ip.strip()]
-            local_folder = folder_edit.text().strip()
-            if not device_ips:
-                ModernMessageBox.warning(self, "Erreur", "Au moins une IP est requise.")
-                return
-            if not local_folder:
-                ModernMessageBox.warning(self, "Erreur", "Un dossier est requis pour la sauvegarde.")
-                return
-            task.device_ips = device_ips
-            task.username = username_edit.text().strip()
-            task.password = password_edit.text().strip()
-            task.local_folder = local_folder
-            task.schedule_type = schedule_type_combo.currentData()
-            
-            try:
-                task.interval = max(1, int(interval_edit.text().strip()))
-            except ValueError:
-                task.interval = 1
-                
-            task.enabled = enable_checkbox.isChecked()
-            task.next_run = next_run
-            
-            self.schedule_manager.add_task(task)
-            self.refresh_scheduled_tasks()
-            ModernMessageBox.information(self, "Succès", f"Tâche {task.task_id} modifiée.")
+    def delete_task(self, task):
+        if QMessageBox.question(self, "Confirmation", f"Supprimer la tâche {task.task_id} ?",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            self.schedule_manager.remove_task(task.task_id)
 
-    # Modification de l'exécution immédiate (toujours utiliser BackupWorker)
-    def run_scheduled_task_now(self):
-        selected = self.tasks_table.selectedIndexes()
-        if not selected:
-            ModernMessageBox.warning(self, "Erreur", "Sélectionnez une tâche à exécuter.")
-            return
-        row = selected[0].row()
-        task_id = self.tasks_table.item(row, 0).text()
-        task = self.schedule_manager.get_task(task_id)
-        if not task:
-            ModernMessageBox.warning(self, "Erreur", f"Tâche {task_id} introuvable.")
-            return
-            
-        confirmation = ModernMessageBox.question(self, "Confirmation", f"Exécuter la tâche {task_id} maintenant ?")
-        if confirmation == QMessageBox.Yes and not self.backups_running():
-            # Toujours utiliser BackupWorker, car toutes les tâches sont de type sauvegarde
+    def toggle_task(self, task):
+        task.enabled = not task.enabled
+        self.schedule_manager.save()
+
+    def run_task(self, task):
+        if (QMessageBox.question(self, "Confirmation", f"Exécuter la tâche {task.task_id} maintenant ?",
+                                 QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes and not self.backups_running()):
             self.start_backups(task.device_ips, task.username, task.password, task.local_folder)
-            self.schedule_manager.update_task_last_run(task_id)
-            self.refresh_scheduled_tasks()
-    # ----------------------- FIN MODIFICATIONS -----------------------
+            self.schedule_manager.update_last_run(task)
 
-    def delete_scheduled_task(self):
-        selected = self.tasks_table.selectedIndexes()
-        if not selected:
-            ModernMessageBox.warning(self, "Erreur", "Sélectionnez une tâche à supprimer.")
-            return
-        row = selected[0].row()
-        task_id = self.tasks_table.item(row, 0).text()
-        confirmation = ModernMessageBox.question(self, "Confirmation", f"Supprimer la tâche {task_id} ?")
-        if confirmation == QMessageBox.Yes:
-            self.schedule_manager.remove_task(task_id)
-            self.refresh_scheduled_tasks()
-            ModernMessageBox.information(self, "Succès", f"Tâche {task_id} supprimée.")
-
-    def toggle_scheduled_task(self):
-        selected = self.tasks_table.selectedIndexes()
-        if not selected:
-            ModernMessageBox.warning(self, "Erreur", "Sélectionnez une tâche à activer/désactiver.")
-            return
-        row = selected[0].row()
-        task_id = self.tasks_table.item(row, 0).text()
-        task = self.schedule_manager.get_task(task_id)
-        if task:
-            new_state = not task.enabled
-            self.schedule_manager.enable_task(task_id, new_state)
-            self.refresh_scheduled_tasks()
-
-    # ----- Onglet Journaux -----
-    def initLogTab(self):
+    def build_log_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        self.log_text = QTextEdit()
-        self.log_text.setReadOnly(True)
-        self.log_text.setLineWrapMode(QTextEdit.NoWrap)
-        self.log_text.setObjectName("logArea")
-        self.log_text.setPlaceholderText("Le détail des réinitialisations et des sauvegardes s'affichera ici.")
+        self.log_text = text_view("Le détail des réinitialisations et des sauvegardes s'affichera ici.", max_lines=1000)
+        self.log_text.setLineWrapMode(self.log_text.NoWrap)
         layout.addWidget(self.log_text)
-        btn_layout = QHBoxLayout()
-        self.clear_log_btn = QPushButton("Effacer les journaux")
-        self.clear_log_btn.clicked.connect(self.log_text.clear)
-        btn_layout.addWidget(self.clear_log_btn)
-        self.save_log_btn = QPushButton("Enregistrer les journaux")
-        self.save_log_btn.clicked.connect(self.save_logs)
-        btn_layout.addWidget(self.save_log_btn)
-        btn_layout.addStretch()
-        layout.addLayout(btn_layout)
+        actions = QHBoxLayout()
+        actions.addWidget(button("Effacer les journaux", self.log_text.clear))
+        actions.addWidget(button("Enregistrer les journaux", lambda: save_text(self, self.log_text.toPlainText(), "")))
+        actions.addStretch()
+        layout.addLayout(actions)
         return tab
 
-    def update_log(self, message):
-        """Version optimisée du logging avec limitation de taille"""
-        # Limiter la taille du log pour éviter les ralentissements
-        if self.log_text.document().blockCount() > 1000:
-            cursor = self.log_text.textCursor()
-            cursor.movePosition(cursor.Start)
-            cursor.movePosition(cursor.Down, cursor.KeepAnchor, 200)
-            cursor.removeSelectedText()
-        
-        self.log_text.append(message)
-        
-        # Scroll optimisé - seulement si nécessaire
-        scrollbar = self.log_text.verticalScrollBar()
-        if scrollbar.value() >= scrollbar.maximum() - 10:
-            scrollbar.setValue(scrollbar.maximum())
+    def start_log(self, title):
+        self.tabs.setCurrentIndex(self.tabs.count() - 1)
+        self.log_text.clear()
+        self.log(title)
 
-    def save_logs(self):
-        if not self.log_text.toPlainText():
-            QMessageBox.information(self, "Information", "Aucun journal à enregistrer.")
-            return
-        file_name, _ = QFileDialog.getSaveFileName(self, "Enregistrer les journaux", "", "Fichiers texte (*.txt);;Tous les fichiers (*)")
-        if file_name:
-            try:
-                with open(file_name, "w", encoding="utf-8") as f:
-                    f.write(self.log_text.toPlainText())
-                QMessageBox.information(self, "Succès", f"Journaux enregistrés dans {file_name}")
-            except Exception as e:
-                QMessageBox.warning(self, "Erreur", f"Erreur lors de l'enregistrement : {e}")
-
+    def log(self, message):
+        append_log(self.log_text, message, "error" if "Erreur" in message else "info")

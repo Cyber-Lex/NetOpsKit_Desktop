@@ -1,15 +1,14 @@
-import time
-import os
 import serial
-from serial.tools import list_ports
-from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLineEdit, QPushButton,
-    QTextEdit, QMessageBox, QComboBox, QLabel, QProgressBar, QGroupBox, QFileDialog
-)
-from PyQt5.QtCore import Qt, QTimer, QEventLoop
+from PyQt5.QtCore import QEventLoop, QTimer
+from PyQt5.QtWidgets import QComboBox, QLabel, QLineEdit, QMessageBox
 
-from utils.theme_utils import append_log, set_state
-from worker.config_injection import ConfigInjector, read_config_file
+from ui.widgets import button, fill_serial_ports
+from views.device_connection import DeviceConnection
+from worker.config_injection import ConfigInjector
+
+LOGIN_PROMPTS = ("username", "login", "user:", "utilisateur", "password", "mot de passe")
+LOGIN_ERRORS = ("failed", "incorrect", "invalid", "error", "échec", "erreur")
+
 
 class ConfigInjectionThread(ConfigInjector):
     EOL = "\r"  # « \r\n » compterait pour deux validations et ferait revenir deux prompts
@@ -25,518 +24,108 @@ class ConfigInjectionThread(ConfigInjector):
         self.serial_connection.write(text.encode())
 
 
-class SerialConnection(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.serial_connection = None
-        self.injection_thread = None
-        self.is_authenticated = False
-        self.parent = parent
-        self.setWindowTitle("Injecteur de Configuration Série")
-        
-        # Main layout for the entire widget
-        self.main_layout = QVBoxLayout(self)
-        
-        # Create the back button at the top
-        self.backToHomeButton = QPushButton("‹  Accueil")
-        self.backToHomeButton.setObjectName("backToHomeFromConsoleButton")
-        self.backToHomeButton.setProperty("kind", "back")
-        self.main_layout.addWidget(self.backToHomeButton, 0, Qt.AlignLeft)
-        
-        # Connect back button to parent's show_home method if available
-        if parent and hasattr(parent, 'show_home'):
-            self.backToHomeButton.clicked.connect(parent.show_home)
-        
-        # Create the serial_widget container
-        self.serial_widget = QWidget()
-        self.main_layout.addWidget(self.serial_widget)
-        
-        # Initialize the actual UI in the serial widget
-        self.initUI()
-    
-    def initUI(self):
-        # Create layout for serial widget
-        main_layout = QVBoxLayout(self.serial_widget)
-        
-        # Partie supérieure - Configuration
-        config_group = QGroupBox("Configuration de la connexion")
-        config_layout = QGridLayout()
-        
-        # Ligne 1 - Port
-        port_label = QLabel("Port COM :")
-        self.port_combo = QComboBox()
-        self.port_combo.setObjectName("portCombo")
-        self.port_combo.setMinimumWidth(200)
-        
-        self.refresh_button = QPushButton("Rafraîchir")
-        self.refresh_button.setObjectName("refreshButton")
-        self.refresh_button.clicked.connect(self.refresh_ports)
-        
-        config_layout.addWidget(port_label, 0, 0)
-        config_layout.addWidget(self.port_combo, 0, 1)
-        config_layout.addWidget(self.refresh_button, 0, 2)
-        
-        # Ligne 2 - Baudrate
-        baudrate_label = QLabel("Baudrate :")
-        self.baudrate_line = QLineEdit()
-        self.baudrate_line.setObjectName("baudrateField")
-        self.baudrate_line.setText("9600")
-        config_layout.addWidget(baudrate_label, 1, 0)
-        config_layout.addWidget(self.baudrate_line, 1, 1, 1, 2)
-        
-        # Ligne 3 - Identifiants (côte à côte)
-        username_label = QLabel("Identifiant :")
-        self.username_line = QLineEdit()
-        self.username_line.setObjectName("usernameField")
-        
-        password_label = QLabel("Mot de passe :")
-        self.password_line = QLineEdit()
-        self.password_line.setObjectName("passwordField")
-        self.password_line.setEchoMode(QLineEdit.Password)
-        
-        config_layout.addWidget(username_label, 2, 0)
-        config_layout.addWidget(self.username_line, 2, 1, 1, 2)
-        config_layout.addWidget(password_label, 3, 0)
-        config_layout.addWidget(self.password_line, 3, 1, 1, 2)
-        
-        config_layout.setColumnStretch(1, 1)
-        config_group.setLayout(config_layout)
-        main_layout.addWidget(config_group)
-        
-        # Boutons d'action
-        action_layout = QHBoxLayout()
-        
-        self.connect_button = QPushButton("Se connecter")
-        self.connect_button.setObjectName("connectButton")
-        self.connect_button.clicked.connect(self.connect)
-        
-        self.disconnect_button = QPushButton("Se déconnecter")
-        self.disconnect_button.setObjectName("disconnectButton")
-        self.disconnect_button.clicked.connect(self.disconnect)
-        
-        self.stop_injection_button = QPushButton("Arrêter l'injection")
-        self.stop_injection_button.setObjectName("stopInjectionButton")
-        self.stop_injection_button.clicked.connect(self.stop_injection)
-        self.stop_injection_button.setEnabled(False)
-        
-        # Mettre tous les boutons de la même taille
-        action_layout.addWidget(self.connect_button)
-        action_layout.addWidget(self.disconnect_button)
-        action_layout.addWidget(self.stop_injection_button)
-        
-        main_layout.addLayout(action_layout)
-        
-        # Barre de progression
-        self.progress_row = QWidget()  # Visible seulement une fois une injection lancée
-        self.progress_row.hide()
-        progress_layout = QHBoxLayout(self.progress_row)
-        progress_layout.setContentsMargins(0, 0, 0, 0)
-        progress_label = QLabel("Progression :")
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setMinimum(0)
-        self.progress_bar.setMaximum(100)
-        self.progress_bar.setValue(0)
-        
-        progress_layout.addWidget(progress_label)
-        progress_layout.addWidget(self.progress_bar)
-        
-        main_layout.addWidget(self.progress_row)
-        
-        # Zone de logs - Utiliser un splitter pour permettre le redimensionnement
-        log_group = QGroupBox("Journal des opérations")
-        log_layout = QVBoxLayout()
-        
-        self.log_text = QTextEdit()
-        self.log_text.setReadOnly(True)
-        self.log_text.setObjectName("logArea")
-        self.log_text.setMinimumHeight(200)
-        self.log_text.setPlaceholderText("1. Connectez-vous à l'équipement.\n2. Choisissez le fichier de configuration à injecter.\n3. Suivez ici chaque commande et les réponses de l'équipement.")
-        
-        log_layout.addWidget(self.log_text)
-        log_group.setLayout(log_layout)
-        
-        main_layout.addWidget(log_group)
-        
-        # Ajouter le bouton "Injecter la config"
-        self.inject_config_button = QPushButton("Injecter la config")
-        self.inject_config_button.setObjectName("injectConfigButton")
-        # Connect directly to inject_configuration instead of open_file_dialog
-        self.inject_config_button.clicked.connect(self.inject_configuration)
-        action_layout.insertWidget(1, self.inject_config_button)
-        action_layout.addStretch()
-        
-        # Console status label
-        self.status_label = QLabel()
-        action_layout.addWidget(self.status_label)
-        self.set_status("Déconnecté")
-        self.set_connecting(False)
-        
-        # Initialisation
+class SerialConnection(DeviceConnection):
+    TITLE = "Configuration de la connexion"
+    serial_connection = None
+
+    def __init__(self):
+        super().__init__()
         self.refresh_ports()
 
-    def log(self, message, msg_type="info"):
-        """Ajoute un message au journal"""
-        append_log(self.log_text, f"[{time.strftime('%H:%M:%S')}] {message}", msg_type)
+    def build_form(self, grid):
+        self.port_combo, self.baudrate_line = QComboBox(), QLineEdit("9600")
+        for row, (label, widget) in enumerate((("Port COM :", self.port_combo), ("Baudrate :", self.baudrate_line),
+                                               ("Identifiant :", self.username_line), ("Mot de passe :", self.password_line))):
+            grid.addWidget(QLabel(label), row, 0)
+            grid.addWidget(widget, row, 1, 1, 2 if row else 1)
+        grid.addWidget(button("Rafraîchir", self.refresh_ports), 0, 2)
+        grid.setColumnStretch(1, 1)
 
     def refresh_ports(self):
-        self.port_combo.clear()
-        ports = list_ports.comports()
-        if ports:
-            for port in ports:
-                self.port_combo.addItem(f"{port.device} ({port.description})", port.device)
-            self.log(f"{len(ports)} ports COM détectés")
-        else:
-            self.log("Aucun port COM détecté", "error")
+        count = fill_serial_ports(self.port_combo)
+        self.log(f"{count} ports COM détectés" if count else "Aucun port COM détecté", "info" if count else "error")
 
-    def wait(self, ms):
-        """Attend sans figer l'interface"""
-        loop = QEventLoop()
-        QTimer.singleShot(ms, loop.quit)
-        loop.exec_()
+    def is_connected(self):
+        return bool(self.serial_connection and self.serial_connection.is_open)
 
-    def set_status(self, text, state="idle"):
-        self.status_label.setText(f"●  {text}")
-        set_state(self.status_label, state)
+    def make_injector(self, config):
+        return ConfigInjectionThread(self.serial_connection, config)
 
-    def set_connecting(self, connecting):
-        """L'interface reste active pendant les attentes : bloquer ce qui utiliserait le port"""
-        connected = bool(self.serial_connection and self.serial_connection.is_open)
-        self.connect_button.setEnabled(not connecting)
-        for button in (self.disconnect_button, self.inject_config_button):
-            button.setEnabled(not connecting and connected)
-
-    def connect(self):
-        self.set_connecting(True)
+    def open_connection(self):
+        self.set_busy(True)
         self.set_status("Connexion…")
         try:
             self.open_port()
-        finally:
-            self.set_connecting(False)
-            connected = self.serial_connection and self.serial_connection.is_open
-            self.set_status("Connecté" if connected else "Déconnecté", "ok" if connected else "idle")
+        except Exception as e:  # pyserial laisse passer des erreurs propres à chaque système
+            self.log(f"Erreur de connexion série : {e}", "error")
+        self.set_busy(False)
+        connected = self.is_connected()
+        self.set_status("Connecté" if connected else "Déconnecté", "ok" if connected else "idle")
 
     def open_port(self):
-        port_data = self.port_combo.currentData()
-        if not port_data:
-            self.log("Aucun port COM sélectionné", "error")
-            return
-        port = port_data
-        try:
-            baudrate = int(self.baudrate_line.text())
-        except ValueError:
-            self.log("Erreur : Baudrate invalide", "error")
-            return
+        port = self.port_combo.currentData()
+        if not port:
+            raise ValueError("aucun port COM sélectionné")
+        if not self.baudrate_line.text().isdigit():
+            raise ValueError("baudrate invalide")
+        username, password = self.username_line.text(), self.password_line.text()
+        self.log(f"Connexion sur le port {port} à {self.baudrate_line.text()} bauds...")
+        if self.serial_connection:
+            self.serial_connection.close()
+        self.serial_connection = serial.Serial(port, int(self.baudrate_line.text()), timeout=0.5)
+        if hasattr(self.serial_connection, "set_buffer_size"):  # Windows uniquement
+            self.serial_connection.set_buffer_size(rx_size=8192, tx_size=8192)
+        self.log("Connexion série réussie", "success")
 
-        username = self.username_line.text()
-        password = self.password_line.text()
-
-        self.log(f"Connexion sur le port {port} à {baudrate} bauds...")
-        
-        try:
-            if self.serial_connection:
-                self.serial_connection.close()
-            # Utiliser un timeout plus court pour améliorer la réactivité
-            self.serial_connection = serial.Serial(port, baudrate, timeout=0.5)
-            # Augmenter les tailles de buffer pour une meilleure performance
-            if hasattr(self.serial_connection, "set_buffer_size"):  # Windows uniquement
-                self.serial_connection.set_buffer_size(rx_size=8192, tx_size=8192)
-            self.log("Connexion série réussie", "success")
-            
-            # Réinitialiser l'état d'authentification
-            self.is_authenticated = False
-            
-            # Attendre que l'équipement envoie un prompt initial
-            self.wait(1000)
-            initial_prompt = ""
-            if self.serial_connection.in_waiting:
-                initial_prompt = self.serial_connection.read(self.serial_connection.in_waiting).decode(errors='ignore')
-                if initial_prompt.strip():
-                    self.log(f"Prompt initial: {initial_prompt}", "response")
-            
-            # Vérifier si le prompt initial demande un nom d'utilisateur
-            username_prompts = ["username", "login", "user:", "utilisateur"]
-            password_prompts = ["password", "mot de passe"]
-            
-            # Vérifier si l'équipement demande immédiatement un identifiant
-            needs_auth = any(prompt in initial_prompt.lower() for prompt in username_prompts + password_prompts)
-            
-            if needs_auth:
-                self.log("L'équipement demande une authentification", "info")
-                if not username or not password:
-                    self.log("Authentification requise mais aucun identifiant fourni", "error")
-                    QMessageBox.critical(self, "Authentification requise", 
-                                       "L'équipement demande un identifiant et un mot de passe, mais aucun n'a été fourni.")
-                    # Fermer la connexion puisqu'on ne peut pas procéder
-                    if self.serial_connection and self.serial_connection.is_open:
-                        self.serial_connection.close()
-                        self.serial_connection = None
-                    return
-                else:
-                    # Envoyer les identifiants
-                    self.authenticate(username, password)
-            elif username and password:
-                # Si des identifiants sont fournis, essayer de s'authentifier même sans prompt initial
-                self.authenticate(username, password)
+        prompt = self.receive(1000, "Prompt initial")
+        if username and password:
+            self.authenticate(username, password)
+        elif any(word in prompt for word in LOGIN_PROMPTS):
+            self.serial_connection.close()
+            self.refuse("L'équipement demande un identifiant et un mot de passe, mais aucun n'a été fourni.")
+        else:
+            self.serial_connection.write(b"\r\n")  # Fait apparaître une éventuelle demande d'identifiant
+            response = self.receive(500, "Réponse au test")
+            if any(word + ":" in response for word in ("username", "login", "password", "utilisateur", "mot de passe")):
+                self.refuse("L'équipement demande une authentification. Reconnectez-vous avec des identifiants.")
             else:
-                # Pas de prompt d'authentification immédiat, tester si l'authentification est nécessaire
-                self.test_authentication_required()
-                
-        except Exception as e:
-            self.log(f"Erreur de connexion série : {str(e)}", "error")
-            
-    def test_authentication_required(self):
-        """Teste si l'équipement nécessite une authentification même sans prompt initial"""
-        self.log("Test de la nécessité d'authentification...", "info")
-        
-        # Envoyer un retour chariot pour déclencher une réponse
-        self.serial_connection.write("\r\n".encode())
-        self.wait(500)
-        
-        # Lire la réponse
-        response = ""
-        if self.serial_connection.in_waiting:
-            response = self.serial_connection.read(self.serial_connection.in_waiting).decode(errors='ignore')
-            if response.strip():
-                self.log(f"Réponse au test: {response}", "response")
-        
-        # Vérifier si la réponse contient une demande d'authentification
-        auth_prompts = ["username:", "login:", "password:", "utilisateur:", "mot de passe:"]
-        if any(prompt in response.lower() for prompt in auth_prompts):
-            self.log("L'équipement demande une authentification après le test", "warning")
-            self.is_authenticated = False
-            QMessageBox.warning(self, "Authentification requise", 
-                               "L'équipement demande une authentification. Veuillez vous reconnecter avec des identifiants.")
-            return
-        
-        # Si aucune demande d'authentification n'est détectée, considérer comme authentifié
-        self.log("Aucune authentification requise détectée", "success") 
-        self.is_authenticated = True
+                self.log("Aucune authentification requise détectée", "success")
 
     def authenticate(self, username, password):
-        """Méthode séparée pour l'authentification avec vérification du résultat"""
-        self.log(f"Authentification avec l'identifiant: {username}")
-        self.wait(500)
-        
-        # Lire le prompt actuel
-        prompt = ""
-        if self.serial_connection.in_waiting:
-            prompt = self.serial_connection.read(self.serial_connection.in_waiting).decode(errors='ignore')
-            if prompt.strip():
-                self.log(f"Prompt: {prompt}", "response")
-        
-        # Envoyer l'identifiant
+        self.log(f"Authentification avec l'identifiant : {username}")
+        self.receive(500, "Prompt")
         self.serial_connection.write((username + "\r\n").encode())
-        self.log("Envoi de l'identifiant", "command")
-        self.wait(500)
-        
-        # Lire la réponse après l'identifiant
-        id_response = ""
-        if self.serial_connection.in_waiting:
-            id_response = self.serial_connection.read(self.serial_connection.in_waiting).decode(errors='ignore')
-            if id_response.strip():
-                self.log(f"Réponse après identifiant: {id_response}", "response")
-        
-        # Vérifier si le login a été rejeté
-        login_error_keywords = ["failed", "incorrect", "invalid", "error", "échec", "erreur", "login invalid"]
-        if any(keyword in id_response.lower() for keyword in login_error_keywords):
-            self.log("Authentification échouée: identifiant incorrect", "error")
-            self.is_authenticated = False
-            QMessageBox.critical(self, "Erreur d'authentification", 
-                               "Identifiant incorrect. L'authentification a échoué.")
+        response = self.receive(500, "Réponse après identifiant")
+        if any(word in response for word in LOGIN_ERRORS):
+            self.refuse("Identifiant incorrect. L'authentification a échoué.")
             return
-        
-        # Envoyer le mot de passe (que la réponse demande un mot de passe ou non)
-        # Certains équipements demandent un mot de passe sans afficher de prompt
+        # Certains équipements attendent le mot de passe sans afficher de prompt
         self.serial_connection.write((password + "\r\n").encode())
-        self.log("Envoi du mot de passe", "command")
-        self.wait(1000)
-        
-        # Lire la réponse après le mot de passe
-        auth_response = ""
-        if self.serial_connection.in_waiting:
-            auth_response = self.serial_connection.read(self.serial_connection.in_waiting).decode(errors='ignore')
-            if auth_response.strip():
-                self.log(f"Réponse après authentification: {auth_response}", "response")
-        
-        # Vérifier explicitement si l'authentification a échoué
-        # Mots-clés d'échec à rechercher
-        auth_error_keywords = ["failed", "incorrect", "invalid", "error", "denied", "échec", 
-                               "erreur", "refusé", "login invalid", "bad password"]
-        
-        if any(keyword in auth_response.lower() for keyword in auth_error_keywords):
-            self.log("Authentification échouée: mot de passe incorrect", "error")
-            self.is_authenticated = False
-            QMessageBox.critical(self, "Erreur d'authentification", 
-                               "Mot de passe incorrect. L'authentification a échoué.")
-            return
-        
-        # Vérifier si on a reçu un nouveau prompt pour l'authentification (échec silencieux)
-        if "username" in auth_response.lower() or "login" in auth_response.lower():
-            self.log("Authentification échouée: l'équipement redemande un identifiant", "error")
-            self.is_authenticated = False
-            QMessageBox.critical(self, "Erreur d'authentification", 
-                               "L'équipement redemande un identifiant, ce qui indique un échec d'authentification.")
-            return
-            
-        # Si aucune erreur d'authentification n'est détectée, considérer comme authentifié
-        self.log("Authentification réussie", "success")
-        self.is_authenticated = True
-
-    def disconnect(self):
-        if self.injection_thread and self.injection_thread.isRunning():
-            self.stop_injection()
-            
-        if self.serial_connection and self.serial_connection.is_open:
-            try:
-                self.serial_connection.close()
-                self.log("Déconnexion série réussie", "success")
-                self.serial_connection = None
-                self.is_authenticated = False  # Réinitialiser l'état d'authentification
-                self.set_status("Déconnecté")
-                self.set_connecting(False)
-            except Exception as e:
-                self.log(f"Erreur lors de la déconnexion : {str(e)}", "error")
+        response = self.receive(1000, "Réponse après authentification")
+        if any(word in response for word in LOGIN_ERRORS + ("denied", "refusé", "bad password")):
+            self.refuse("Mot de passe incorrect. L'authentification a échoué.")
+        elif "username" in response or "login" in response:
+            self.refuse("L'équipement redemande un identifiant, ce qui indique un échec d'authentification.")
         else:
-            self.log("Aucune connexion série ouverte", "error")
+            self.log("Authentification réussie", "success")
 
-    def inject_configuration(self, config=None):
-        """
-        Inject configuration via Serial connection. 
-        If config is None, prompt the user to select a configuration file.
-        """
-        if not self.serial_connection or not self.serial_connection.is_open:
-            QMessageBox.critical(self, "Erreur", "Veuillez d'abord vous connecter.")
-            self.set_status("Erreur - Aucune connexion", "error")
-            return
-            
-        # Vérifier si une injection est déjà en cours
-        if self.injection_thread and self.injection_thread.isRunning():
-            QMessageBox.warning(self, "Injection en cours", "Une injection est déjà en cours. Veuillez attendre qu'elle se termine.")
-            return
-        
-        # Vérification plus robuste du paramètre config pour éviter les erreurs de type
-        need_file_selection = False
-        
-        if config is None:
-            need_file_selection = True
-        elif isinstance(config, bool):
-            # Si config est un booléen, nous devons sélectionner un fichier
-            need_file_selection = True
-        elif isinstance(config, str) and config.strip() == "":
-            # Si config est une chaîne vide, nous devons sélectionner un fichier
-            need_file_selection = True
-            
-        # Si aucune config valide n'est fournie, ouvrir un dialogue pour sélectionner un fichier
-        if need_file_selection:
-            # Log the file selection action
-            self.log("Sélection d'un fichier de configuration...", "info")
-            
-            # Ouvrir un dialogue de sélection de fichier
-            file_path, _ = QFileDialog.getOpenFileName(
-                self,
-                "Sélectionner un fichier de configuration",
-                "",
-                "Fichiers texte (*.txt);;Fichiers de configuration (*.cfg);;Tous les fichiers (*.*)"
-            )
-            
-            # Si l'utilisateur annule, sortir de la méthode
-            if not file_path:
-                self.log("Sélection de fichier annulée", "warning")
-                self.set_status("Sélection annulée")
-                return
-                
-            # Lire le contenu du fichier
-            try:
-                config = read_config_file(file_path)
-                self.log(f"Fichier de configuration chargé: {file_path}", "success")
-                self.set_status(f"Fichier chargé - {os.path.basename(file_path)}")
-            except Exception as e:
-                self.log(f"Erreur lors de la lecture du fichier: {str(e)}", "error")
-                self.set_status("Erreur de lecture", "error")
-                QMessageBox.critical(self, "Erreur de lecture", f"Impossible de lire le fichier de configuration:\n{str(e)}")
-                return
-        elif not isinstance(config, str):
-            # Si config n'est pas None, pas un booléen, pas une chaîne vide, mais pas une chaîne non plus
-            self.log("Type de configuration non pris en charge", "error")
-            self.set_status("Erreur - Type invalide", "error")
-            QMessageBox.critical(self, "Erreur de type", "Le type de configuration fourni n'est pas pris en charge.")
-            return
-            
-        # Démarrage de l'injection
-        self.log("Démarrage de l'injection de configuration...", "info")
-        self.set_status("Injection en cours...")
-        
-        # Réinitialiser la barre de progression
-        self.progress_bar.setValue(0)
-        self.progress_row.show()
-        
-        # Créer et configurer le thread d'injection
-        self.injection_thread = ConfigInjectionThread(self.serial_connection, config)
-        self.injection_thread.line_injected.connect(self.on_line_injected)
-        self.injection_thread.injection_complete.connect(self.on_injection_complete)
-        self.injection_thread.progress_update.connect(self.on_progress_update)
-        
-        # Désactiver les boutons pendant l'injection
-        self.set_connecting(True)
-        self.stop_injection_button.setEnabled(True)
-        
-        # Démarrer le thread
-        self.injection_thread.start()
+    def receive(self, delay, label):
+        """Attend sans figer l'interface, puis renvoie le texte reçu en minuscules"""
+        loop = QEventLoop()
+        QTimer.singleShot(delay, loop.quit)
+        loop.exec_()
+        text = self.serial_connection.read(self.serial_connection.in_waiting).decode(errors="ignore")
+        if text.strip():
+            self.log(f"{label} : {text}", "response")
+        return text.lower()
 
-    def on_line_injected(self, msg_type, message):
-        # Limiter le nombre de messages dans la fenêtre de log pour éviter de ralentir l'UI
-        if self.log_text.document().lineCount() > 1000:
-            cursor = self.log_text.textCursor()
-            cursor.movePosition(cursor.Start)
-            cursor.movePosition(cursor.Down, cursor.KeepAnchor, 100)  # Supprimer les 100 premières lignes
-            cursor.removeSelectedText()
-            
-        self.log(message, msg_type)
-        
-    def on_injection_complete(self, success, message):
-        # Réactiver les boutons
-        self.set_connecting(False)
-        self.stop_injection_button.setEnabled(False)
-        
-        self.set_status("Injection terminée" if success else "Injection en erreur", "ok" if success else "error")
-        
-        # Ajouter le message final
-        if success:
-            self.log(message, "success")
-            QMessageBox.information(self, "Injection terminée", message)
-        else:
-            self.log(message, "error")
-            QMessageBox.warning(self, "Erreur d'injection", message)
+    def refuse(self, reason):
+        self.log(reason, "error")
+        QMessageBox.critical(self, "Authentification requise", reason)
 
-    def on_progress_update(self, current, total):
-        # Mettre à jour la barre de progression
-        previous, progress_pct = self.progress_bar.value(), current * 100 // total
-        self.progress_bar.setValue(progress_pct)
-        
-        # Afficher la progression de manière optimisée (seulement tous les 5%)
-        if progress_pct // 5 > previous // 5:  # Afficher tous les ~5% ou à la fin
-            self.log(f"Progression: {current}/{total} commandes ({progress_pct}%)", "info")
-
-    def stop_injection(self):
-        if self.injection_thread and self.injection_thread.isRunning():
-            self.log("Arrêt de l'injection en cours...", "info")
-            self.injection_thread.stop()
-            # Le thread finit sa commande puis émet injection_complete, qui réactive les boutons
-            self.stop_injection_button.setEnabled(False)
-
-    def getBackButton(self):
-        """Returns the back button if it exists"""
-        if hasattr(self, 'backToHomeButton'):
-            return self.backToHomeButton
-        return None
-
-    def set_home_callback(self, callback):
-        """Set the callback for the back button"""
-        if hasattr(self, 'backToHomeButton'):
-            # Disconnect any existing connections
-            try:
-                self.backToHomeButton.clicked.disconnect()
-            except:
-                pass
-            # Connect the new callback
-            self.backToHomeButton.clicked.connect(callback)
+    def close_connection(self):
+        self.serial_connection.close()
+        self.serial_connection = None
+        self.log("Déconnexion série réussie", "success")
+        self.set_status("Déconnecté")
+        self.set_busy(False)

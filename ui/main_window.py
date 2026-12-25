@@ -1,173 +1,102 @@
-from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QFrame, QSizePolicy, 
-                           QDesktopWidget, QApplication, QMessageBox)
-from PyQt5.QtCore import QEvent, Qt, QPoint, QSettings, QPropertyAnimation, QEasingCurve, QTimer
-from ui.custom_titlebar import CustomTitleBar
-from ui.modern_dialogs import ModernMessageBox
-from ui_main import ConfigGeneratorWindow
+from PyQt5.QtCore import QSize, Qt
+from PyQt5.QtWidgets import QApplication, QMessageBox, QScrollArea, QStackedWidget, QTabWidget, QVBoxLayout, QWidget
+
+from ui.titlebar import TitleBar
+from ui.widgets import button
+from utils.file_utils import get_data_path
+from utils.theme_utils import ACCENTS, accent_style, port_icon
+from views.config_base import BaseConfigWidget
+from views.config_generator_cme import CMEConfigWidget
+from views.generateur import GenerateurConfigWidget
+from views.home_page import HomePage
+from views.maj import UpdateTab
+from views.serial_connection import SerialConnection
+from views.ssh_connection import SSHConnection
+from views.stormshield import StormshieldConfigWidget
+from views.supervision import SupervisionWidget
+from views.switch import SwitchConfigWidget
+from views.sys_log import SyslogServerGUI
+from views.tftp_server import TFTPServerWidget
+
 
 class MainWindow(QWidget):
-    """Fenêtre principale améliorée avec fonctionnalités supplémentaires et effets visuels améliorés"""
-    
     def __init__(self):
         super().__init__()
-        # Constantes pour le redimensionnement
-        self.RESIZE_BORDER = 8  # Zone de redimensionnement légèrement plus large
-        self.resizing = False
-        self.resize_edge = None
-        self.resize_cursor_active = False
-        self.resize_start_pos = QPoint(0, 0)
-        self.resize_start_geometry = self.geometry()
-        
-        # Optimisations des attributs de fenêtre
-        self.setAttribute(Qt.WA_DontCreateNativeAncestors)
-        self.setAttribute(Qt.WA_StyledBackground)
-        
-        # Initialisation du gestionnaire de sécurité sans gestion de licence
-        self.security_manager = None  # Suppression de la gestion de licence
-        self.init_ui()
-
-        # Désactiver les mises à jour pendant l'initialisation
-        self.setUpdatesEnabled(False)
-        self.load_settings()
-        
-        self.setup_animations()
-        # Réactiver les mises à jour
-        self.setUpdatesEnabled(True)
-        
-        # Utiliser un timer pour adapter la taille après initialisation complète
-        QTimer.singleShot(100, self.delayed_size_adaptation)
-        QTimer.singleShot(200, self.show_welcome_message)
-
-    def delayed_size_adaptation(self):
-        """Ajuste la taille et position de la fenêtre après l'initialisation"""
-        if not self.isMaximized() and not self.isFullScreen():
-            self.adapt_to_screen_fullscreen()
-
-    def setup_animations(self):
-        """Configure les animations pour la fenêtre principale"""
-        # Animation de fondu pour l'apparition
-        self.setWindowOpacity(0.0)  # Commencer invisible
-        
-        self.fade_in = QPropertyAnimation(self, b"windowOpacity")
-        self.fade_in.setDuration(250)
-        self.fade_in.setStartValue(0.0)
-        self.fade_in.setEndValue(1.0)
-        self.fade_in.setEasingCurve(QEasingCurve.OutCubic)
-        
-        # Exécuter l'animation d'apparition avec un délai
-        QTimer.singleShot(100, self.fade_in.start)
-        
-    def init_ui(self):
-        """Initialise l'interface utilisateur avec une mise en page responsive et des effets visuels améliorés"""
-        # Configuration de base de la fenêtre
+        self.setObjectName("mainWindow")
         self.setWindowFlag(Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)  # Permet les coins arrondis
+        self.setAttribute(Qt.WA_StyledBackground)
         self.setMinimumSize(960, 640)
-        
-        # Mise en page principale sans marge pour l'ombre
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
-        
-        # Conteneur principal sans bordure
-        self.container = QFrame()
-        self.container.setObjectName("mainContainer")
-        self.container.setFrameShape(QFrame.NoFrame)
-        
-        # Layout du conteneur
-        container_layout = QVBoxLayout(self.container)
-        container_layout.setContentsMargins(0, 0, 0, 0)
-        container_layout.setSpacing(0)
-        
-        # Barre de titre personnalisée
-        self.title_bar = CustomTitleBar(self)
-        container_layout.addWidget(self.title_bar)
-        
-        # Contenu principal
-        self.content_widget = QWidget()
-        self.content_layout = QVBoxLayout(self.content_widget)
-        self.content_layout.setContentsMargins(0, 0, 0, 0)
-        
-        # Créer et configurer le widget principal
-        self.content = ConfigGeneratorWindow()
-        self.content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        
-        # Ajouter le contenu au layout
-        self.content_layout.addWidget(self.content)
-        container_layout.addWidget(self.content_widget, 1)
-        
-        # Ajouter le conteneur au layout principal
-        main_layout.addWidget(self.container)
 
-    def update_status(self, message=None):
-        """Méthode conservée pour compatibilité"""
-        
-    def show_welcome_message(self):
-        """Affiche un message de bienvenue moderne"""
-        
-    def load_settings(self):
-        """Charge les paramètres enregistrés"""
-        settings = QSettings("VotreEntreprise", "GenerateurConfiguration")
-        geometry = settings.value("geometry")
-        state = settings.value("windowState")
-        
-        if geometry:
-            self.restoreGeometry(geometry)
-        if state:
-            is_maximized = bool(int(state))
-            if is_maximized:
-                self.showMaximized()
-                self.title_bar.maximize_button.button_type = "restore"
-                self.title_bar.maximize_button.update()
-                
-    def adapt_to_screen_fullscreen(self):
-        """Adapte la fenêtre en plein écran en respectant la barre des tâches"""
-        desktop = QDesktopWidget()
-        available_geometry = desktop.availableGeometry()  # Obtient la géométrie sans la barre des tâches
-        self.setGeometry(available_geometry)
-        self.showMaximized()
-        
-    def save_settings(self):
-        """Enregistre les paramètres"""
-        settings = QSettings("VotreEntreprise", "GenerateurConfiguration")
-        settings.setValue("geometry", self.saveGeometry())
-        settings.setValue("windowState", int(self.isMaximized()))
-        
-    def closeEvent(self, event):
-        """Gère l'événement de fermeture avec confirmation et nettoyage"""
-        # Utiliser la boîte de dialogue moderne
-        reply = ModernMessageBox.question(
-            self, 
-            'Confirmation de fermeture',
-            'Êtes-vous sûr de vouloir quitter l\'application?'
-        )
-        
-        if reply == QMessageBox.Yes:
-            # Animation de fermeture
-            self.fade_out = QPropertyAnimation(self, b"windowOpacity")
-            self.fade_out.setDuration(200)
-            self.fade_out.setStartValue(1.0)
-            self.fade_out.setEndValue(0.0)
-            self.fade_out.setEasingCurve(QEasingCurve.OutCubic)
-            self.fade_out.finished.connect(lambda: self._finish_close(event))
-            self.fade_out.start()
-            event.ignore()  # On ignorera l'événement jusqu'à la fin de l'animation
+        self.tools = {
+            "Base": BaseConfigWidget(),
+            "Switch": SwitchConfigWidget(),
+            "CME": CMEConfigWidget(),
+            "Stormshield": StormshieldConfigWidget(),
+            "Maintenance": GenerateurConfigWidget(get_data_path("scheduled_tasks.json")),
+            "Mise à jour": UpdateTab(),
+            "TFTP": TFTPServerWidget(),
+            "Syslog": SyslogServerGUI(),
+            "Supervision": SupervisionWidget(),
+            "SSH": SSHConnection(),
+            "Console": SerialConnection(),
+        }
+        self.home = HomePage(self.open_tool)
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("toolTabs")
+        self.tabs.setIconSize(QSize(13, 13))  # Les neuf onglets tiennent dans la largeur minimale
+        self.tabs.setCornerWidget(button("‹  Accueil", self.show_home, "back"), Qt.TopLeftCorner)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.home)
+        self.pages.addWidget(self.tabs)
+        for name, tool in self.tools.items():
+            tool.setStyleSheet(accent_style(name))
+            if name in ("SSH", "Console"):
+                tool.home_button.clicked.connect(self.show_home)
+                self.pages.addWidget(tool)
+                continue
+            # Défiler plutôt qu'écraser les champs quand la fenêtre est petite
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            tool.setObjectName("scrollPage")
+            scroll.setWidget(tool)
+            self.tabs.addTab(scroll, port_icon(name), name)
+        self.tabs.currentChanged.connect(self.color_tab)
+        self.color_tab()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(TitleBar(self))
+        content = QVBoxLayout()
+        content.setContentsMargins(12, 6, 12, 12)
+        content.addWidget(self.pages)
+        layout.addLayout(content)
+        # Sans cadre système, la taille normale doit elle aussi laisser la barre des tâches visible
+        self.setGeometry(QApplication.desktop().availableGeometry())
+
+    def color_tab(self):
+        self.tabs.tabBar().setStyleSheet(
+            "QTabBar::tab:selected { border-bottom-color: %s; }" % ACCENTS[self.tabs.tabText(self.tabs.currentIndex())])
+
+    def show_home(self):
+        self.pages.setCurrentWidget(self.home)
+
+    def open_tool(self, name):
+        tool = self.tools[name]
+        if name in ("SSH", "Console"):
+            self.pages.setCurrentWidget(tool)
         else:
+            self.tabs.setCurrentIndex([self.tabs.tabText(i) for i in range(self.tabs.count())].index(name))
+            self.pages.setCurrentWidget(self.tabs)
+
+    def closeEvent(self, event):
+        if QMessageBox.question(self, "Confirmation de fermeture", "Êtes-vous sûr de vouloir quitter l'application ?") != QMessageBox.Yes:
             event.ignore()
-    
-    def _finish_close(self, event):
-        """Termine proprement la fermeture après l'animation"""
-        # Suppression de la gestion de la licence
-        # self.security_manager.cleanup()  # Cette ligne n'est plus nécessaire
-        self.save_settings()
-        self.content.shutdown()
-        QApplication.instance().quit()
-            
-    def changeEvent(self, event):
-        """Pas de coins arrondis en plein écran"""
-        super().changeEvent(event)
-        if event.type() == QEvent.WindowStateChange:
-            for widget in (self.container, self.title_bar):
-                widget.setProperty("maximized", self.isMaximized())
-                widget.style().unpolish(widget)
-                widget.style().polish(widget)
+            return
+        # Les onglets ne reçoivent pas closeEvent quand la fenêtre principale se ferme
+        self.tools["Base"].save_current_settings()
+        self.tools["Stormshield"].save_current_settings()
+        self.tools["Supervision"].auto_save()
+        for name in ("TFTP", "Syslog"):
+            if self.tools[name].server:
+                self.tools[name].server.stop()

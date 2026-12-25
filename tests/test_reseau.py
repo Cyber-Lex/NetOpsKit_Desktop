@@ -17,7 +17,7 @@ from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QMessageBox
 
-from ui.modern_dialogs import ModernMessageBox
+from ui.dialogs import MessageBox
 from views import generateur, maj, ssh_connection, sys_log
 from views.config_generator_cme import CMEConfigWidget, cisco_mac
 from views.supervision import MapUnpickler, SupervisionWidget
@@ -246,14 +246,35 @@ class SauvegardeTest(unittest.TestCase):
             self.assertTrue(summary.called)
 
 
+class ReinitialisationTest(unittest.TestCase):
+    def reset(self, device_type, replies):
+        shell = FakeShell(replies)
+        client = mock.Mock()
+        client.invoke_shell.return_value = shell
+        worker = generateur.ResetWorker("10.0.0.1", "u", "p", device_type)
+        messages = []
+        worker.signals.finished.connect(messages.append)
+        with mock.patch.object(generateur.paramiko, "SSHClient", return_value=client), mock.patch.object(generateur.time, "sleep"):
+            worker.run()
+        client.close.assert_called_once()
+        return shell.sent, messages[0]
+
+    def test_reussite_annoncee_seulement_si_le_redemarrage_est_confirme(self):
+        replies = {"erase": "Continue? [confirm]", "reload": "Proceed with reload? [confirm]"}
+        sent, message = self.reset("Switch", replies)
+        self.assertEqual(sent, ["delete vlan.dat", "erase startup-config", "", "reload", ""])
+        self.assertTrue(message.startswith("Réinitialisation réussie"))
+        self.assertTrue(self.reset("Routeur", {"reload": "% refusé"})[1].startswith("Erreur"))
+
+
 class ConnexionSSHTest(unittest.TestCase):
     def test_connexion_en_cours_bloque_l_injection(self):
         widget = ssh_connection.SSHConnection()
         widget.host_line.setText("10.0.0.1")
         with mock.patch.object(ssh_connection.SSHConnectThread, "start"):
-            widget.ssh_connect()
+            widget.open_connection()
         self.assertFalse(widget.inject_config_button.isEnabled() or widget.disconnect_button.isEnabled())
-        widget.on_ssh_connected(mock.Mock())
+        widget.on_connected(mock.Mock())
         self.assertTrue(widget.inject_config_button.isEnabled() and widget.disconnect_button.isEnabled())
 
     def test_entree_repond_non_si_demande(self):
@@ -261,12 +282,12 @@ class ConnexionSSHTest(unittest.TestCase):
             QTest.keyClick(app.activeModalWidget(), Qt.Key_Return)
         for default, answer in ((QMessageBox.No, QMessageBox.No), (None, QMessageBox.Yes)):
             QTimer.singleShot(200, press_enter)
-            self.assertEqual(ModernMessageBox.question(None, "t", "?", None, default), answer)
+            self.assertEqual(MessageBox.question(None, "t", "?", None, default), answer)
 
 
 class PlanificationTest(unittest.TestCase):
     def test_premiere_execution_respectee(self):
-        manager = generateur.ScheduleManager(None, print)
+        manager = generateur.ScheduleManager(print)
         past, future = "2020-01-01 00:00:00", "2999-01-01 00:00:00"
         for name, enabled, date in (("due", True, past), ("future", True, future), ("off", False, past)):
             manager.add_task(generateur.ScheduledTask(name, "backup", ["10.0.0.1"], "daily", 1, "d", "u", "p", enabled, None, date))
@@ -274,7 +295,7 @@ class PlanificationTest(unittest.TestCase):
             manager.run_due_tasks()
             manager.run_due_tasks()  # Déjà faite : pas avant demain
         self.assertEqual(worker.call_count, 1)
-        self.assertIsNone(manager.get_task("future").last_run)
+        self.assertIsNone(manager.tasks["future"].last_run)
 
     def test_taches_conservees_mot_de_passe_au_coffre(self):
         vault = {}
@@ -282,18 +303,18 @@ class PlanificationTest(unittest.TestCase):
                             delete_password=lambda s, u: vault.pop(u))
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(generateur, "keyring", keyring):
             path = os.path.join(folder, "taches.json")
-            manager = generateur.ScheduleManager(None, print, path)
+            manager = generateur.ScheduleManager(print, path)
             for name in ("a", "b"):
                 manager.add_task(generateur.ScheduledTask(name, "backup", ["10.0.0.1"], "daily", 1, "d", "u", "s3cret", True, None, "2999-01-01 00:00:00"))
             with open(path, encoding="utf-8") as f:
                 self.assertNotIn("s3cret", f.read())
             manager.remove_task("b")
             self.assertEqual(vault, {"a": "s3cret"})
-            task, = generateur.ScheduleManager(None, print, path).get_all_tasks()
+            task, = generateur.ScheduleManager(print, path).get_all_tasks()
             self.assertEqual((task.password, task.enabled, task.device_ips), ("s3cret", True, ["10.0.0.1"]))
             vault.clear()  # Coffre vidé : ne pas se connecter sans mot de passe
             logs = []
-            task, = generateur.ScheduleManager(None, logs.append, path).get_all_tasks()
+            task, = generateur.ScheduleManager(logs.append, path).get_all_tasks()
             self.assertFalse(task.enabled)
             self.assertEqual(len(logs), 1)
 
@@ -302,7 +323,7 @@ class PlanificationTest(unittest.TestCase):
             path = os.path.join(folder, "taches.json")
             with open(path, "w") as f:
                 f.write("{abîmé")
-            manager = generateur.ScheduleManager(None, lambda message: None, path)
+            manager = generateur.ScheduleManager(lambda message: None, path)
             manager.save()
             self.assertEqual(manager.get_all_tasks(), [])
             with open(path + ".illisible") as f:
@@ -311,22 +332,21 @@ class PlanificationTest(unittest.TestCase):
 
 class SyslogTest(unittest.TestCase):
     def test_message_multiligne(self):
-        self.assertEqual(sys_log.SyslogParser.parse_syslog_message("<189>a\nb"), (23, 5, "a\nb"))
+        self.assertEqual(sys_log.parse_syslog_message("<189>a\nb"), (23, 5, "a\nb"))
 
     def test_filtre_ne_perd_pas_les_messages(self):
-        table = sys_log.EnhancedLogTable()
+        table = sys_log.LogTable()
         for host in ("10.0.0.1", "10.0.0.2", "10.0.0.1"):
-            table.addMessage("t", f"{host}:514", 23, 6, "m")
+            table.add_message("t", f"{host}:514", 23, 6, "m")
         counts = []
         for host in ("10.0.0.1", "10.0.0.2", None):
-            table.setFilterHost(host)
+            table.show_host(host)
             counts.append(table.rowCount())
         self.assertEqual(counts, [2, 1, 3])
 
     def test_reception_reelle_et_redemarrage(self):
         with tempfile.TemporaryDirectory() as folder:
-            config = mock.Mock(host="127.0.0.1", port=0, buffer_size=8192, save_logs=True,
-                               log_directory=folder, filters={"enabled": False})
+            config = mock.Mock(host="127.0.0.1", port=0, save_logs=True, log_directory=folder)
             server = sys_log.SyslogServer(config)
             received = []
             server.signals.new_message.connect(lambda *message: received.append(message[-1]))
@@ -365,6 +385,29 @@ class ConfigurationTest(unittest.TestCase):
         self.assertIn("ip dhcp snooping trust", trunk)
         self.assertIn("ip arp inspection trust", trunk)
 
+    def test_ports_du_modele_choisi(self):
+        widget = SwitchConfigWidget()
+        for model, count, last in (("Cisco Catalyst 1000 (8 ports)", 8, "Gi0/8"), ("Cisco Catalyst 9300 (48 ports, Layer 3)", 48, "Gi1/0/48")):
+            widget.model_combo.setCurrentText(model)
+            self.assertEqual((widget.ports_list.count(), widget.ports_list.item(count - 1).text()), (count, last))
+
+    def test_carte_relue_a_l_identique(self):
+        def content(board):
+            return ([(e.id, e.name, e.ip, e.kind, e.notes, e.pos().x()) for e in board.equipment_items.values()],
+                    [(line.start.id, line.end.id) for line in board.connection_lines.values()])
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(SupervisionWidget, "setup_auto_save"), \
+                mock.patch.object(SupervisionWidget, "ping_equipment"):
+            path = os.path.join(folder, "carte.netmap")
+            board, copy = SupervisionWidget(), SupervisionWidget()
+            router = board.place_equipment("R1", "10.0.0.1", "Routeur", 10, 20)
+            router.notes = "baie 3"
+            board.add_line(router, board.place_equipment("SW1", "10.0.0.2", "Switch L3", 300, 20))
+            board.save_map(path)
+            self.assertTrue(copy.load_map(path))
+            self.assertEqual(content(copy), content(board))
+            board.remove_equipment(router)
+            self.assertEqual((len(board.equipment_items), board.connection_lines), (1, {}))
+
     def test_dossier_de_donnees_inaccessible(self):
         with mock.patch("views.supervision.os.makedirs", side_effect=PermissionError):
             widget = SupervisionWidget()
@@ -383,9 +426,9 @@ class ConfigurationTest(unittest.TestCase):
                              ("translation_value", "861105"), ("dhcp_network", "10.1.0.0 255.255.0.0"),
                              ("dhcp_default_router", "10.1.0.254"), ("session_target", "10.9.9.9"),
                              ("pool_mac_addresses", "AA:BB:CC:DD:EE:FF")):
-            getattr(widget, field + "_edit").setText(value)
+            widget.edits[field].setText(value)
         with mock.patch.object(QMessageBox, "critical") as critical, mock.patch.object(QMessageBox, "warning") as warning:
-            widget.generateConfig()
+            widget.generate_config()
         self.assertFalse(critical.called or warning.called, (critical.call_args, warning.call_args))
         config = widget.result_text.toPlainText()
         for line in ("bind all source-interface Loopback10", "id mac aabb.ccdd.eeff",

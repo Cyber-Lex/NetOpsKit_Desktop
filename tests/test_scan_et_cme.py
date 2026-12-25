@@ -16,7 +16,7 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QLineEdit, QMessageBox
 
 from views.config_generator_cme import CMEConfigWidget
-from views.supervision import SupervisionWidget
+from views.supervision import ScanResultsDialog, SupervisionWidget
 from worker import supervision_worker
 from worker.supervision_worker import ScanNetworkWorker
 
@@ -58,13 +58,13 @@ class SupervisionTest(unittest.TestCase):
         return patcher.start()
 
     def dialog(self, devices):
-        dialog = self.widget.ModernScanResultsDialog(self.widget, devices)
+        dialog = ScanResultsDialog(self.widget, devices)
         self.addCleanup(dialog.deleteLater)
         return dialog
 
     def scanned_ips(self, text):
         ips = []
-        self.patch(self.widget, "show_scan_results_dialog", mock.Mock())
+        self.patch(self.widget, "show_scan_results", mock.Mock())
         self.patch(supervision_worker, "ping", lambda ip, timeout: (ips.append(ip), (False, 0))[1])
         self.widget.ip_edit.setText(text)
         self.widget.start_network_discovery()
@@ -89,7 +89,7 @@ class SupervisionTest(unittest.TestCase):
 
         self.patch(supervision_worker, "ping", slow_ping)
         self.patch(supervision_worker.socket, "gethostbyaddr", mock.Mock(side_effect=OSError))
-        show = self.patch(self.widget, "show_scan_results_dialog", mock.Mock())
+        show = self.patch(self.widget, "show_scan_results", mock.Mock())
         self.widget.ip_edit.setText("10.0.0.0/30")
         self.widget.start_network_discovery()
         self.assertTrue(started.wait(5))
@@ -102,7 +102,7 @@ class SupervisionTest(unittest.TestCase):
     def test_02_signaux_deja_en_file_ignores(self):
         self.patch(supervision_worker, "ping", lambda ip, timeout: (True, 1))
         self.patch(supervision_worker.socket, "gethostbyaddr", mock.Mock(side_effect=OSError))
-        show = self.patch(self.widget, "show_scan_results_dialog", mock.Mock())
+        show = self.patch(self.widget, "show_scan_results", mock.Mock())
         self.widget.ip_edit.setText("10.0.0.0/30")
         self.widget.start_network_discovery()
         # Le worker a fini, ses signaux attendent dans la file de l'interface
@@ -157,8 +157,7 @@ class SupervisionTest(unittest.TestCase):
 
     def test_08_fin_de_scan_sans_erreur(self):
         self.widget.discovered_devices = {"10.0.0.1": "a|"}
-        self.patch(self.widget, "show_scan_results_dialog",
-                   lambda devices: self.widget.on_scan_dialog_closed(mock.Mock()))
+        self.patch(ScanResultsDialog, "exec_", mock.Mock())
         with self.assertLogs("SupervisionApp", "INFO") as logs:
             self.widget.on_scan_finished()
         self.assertIn("1 appareils découverts", logs.output[-1])
@@ -185,9 +184,8 @@ class WorkerTest(unittest.TestCase):
 class CMETest(unittest.TestCase):
     def test_10_max_pool_vide_vaut_la_valeur_suggeree(self):
         widget = CMEConfigWidget()
-        widget.getDataFromUI()
-        self.assertEqual(widget.config_data.telephony["max_pool"], 5)
-        self.assertEqual(widget.max_pool_edit.placeholderText(), "5")
+        self.assertEqual(widget.values()["max_pool"], 5)
+        self.assertEqual(widget.edits["max_pool"].placeholderText(), "5")
 
 
 if __name__ == "__main__":

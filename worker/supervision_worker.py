@@ -1,69 +1,60 @@
-from PyQt5.QtCore import QObject, QRunnable, pyqtSignal
-import subprocess
-import platform
-import time
-import logging
-import socket
 import ipaddress
+import logging
+import platform
+import socket
+import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from PyQt5.QtCore import QObject, QRunnable, pyqtSignal
+
 logger = logging.getLogger("SupervisionApp")
+SYSTEM = platform.system()
+
 
 def ping(ip, timeout=2):
-    """Fonction de ping optimisée avec cache de résultats"""
+    """Un ping ; renvoie (réponse reçue, latence en ms)"""
+    milliseconds = str(int(timeout * 1000))
+    if SYSTEM == "Windows":
+        command, options = ["ping", "-n", "1", "-w", milliseconds, ip], {"creationflags": subprocess.CREATE_NO_WINDOW}
+    else:
+        # -W est en millisecondes sous macOS, en secondes sous Linux
+        command, options = ["ping", "-c", "1", "-W", milliseconds if SYSTEM == "Darwin" else str(timeout), ip], {}
+    start = time.perf_counter()
     try:
-        start_time = time.perf_counter()
-        
-        # Préparer la commande de ping en fonction du système d'exploitation
-        if platform.system().lower() == "windows":
-            # Utiliser -n pour le nombre de pings, -w pour le timeout (en ms)
-            cmd = ["ping", "-n", "1", "-w", str(int(timeout * 1000)), ip]
-            # Ajouter creationflags pour éviter d'ouvrir la fenêtre de commande
-            result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout + 1, creationflags=subprocess.CREATE_NO_WINDOW)
-        else:
-            # -W est en millisecondes sous macOS, en secondes sous Linux
-            wait = str(int(timeout * 1000)) if platform.system() == "Darwin" else str(timeout)
-            cmd = ["ping", "-c", "1", "-W", wait, ip]
-            result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout + 1)
-        
-        latency = (time.perf_counter() - start_time) * 1000
-        success = result.returncode == 0
-        # Windows renvoie 0 pour « Impossible de joindre l'hôte » ; seule une vraie réponse IPv4 a un TTL
-        if success and platform.system() == "Windows" and ":" not in ip:
-            success = b"TTL=" in result.stdout.upper()
-        
-        # Log détaillé en cas d'échec
-        if not success and logger.isEnabledFor(logging.DEBUG):
-            logger.debug(f"Ping échec pour {ip}: {result.stdout}")
-            
-        return success, latency
-    except subprocess.TimeoutExpired:
-        logger.debug(f"Timeout du ping pour l'IP {ip}")
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout + 1, **options)
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.debug(f"Ping de {ip} impossible : {e}")
         return False, 0
-    except Exception as e:
-        logger.debug(f"Erreur lors du ping de l'IP {ip}: {e}")
-        return False, 0
+    latency = (time.perf_counter() - start) * 1000
+    # Windows renvoie 0 pour « Impossible de joindre l'hôte » ; seule une vraie réponse IPv4 a un TTL
+    reached = SYSTEM != "Windows" or ":" in ip or b"TTL=" in result.stdout.upper()
+    return result.returncode == 0 and reached, latency
+
 
 class PingWorkerSignals(QObject):
     finished = pyqtSignal(object, bool, float)
 
+
 class PingWorker(QRunnable):
-    def __init__(self, equipment_item, timeout=1):
+    def __init__(self, equipment):
         super().__init__()
-        self.equipment_item = equipment_item
-        self.timeout = timeout
+        self.equipment = equipment
         self.signals = PingWorkerSignals()
 
     def run(self):
-        status, latency = ping(self.equipment_item.ip, self.timeout)
-        self.signals.finished.emit(self.equipment_item, status, latency)
+        self.signals.finished.emit(self.equipment, *ping(self.equipment.ip, 1))
+
 
 class ScanNetworkWorkerSignals(QObject):
     progress = pyqtSignal(int, int)
     device_found = pyqtSignal(str, str)
     finished = pyqtSignal()
 
+
 class ScanNetworkWorker(QRunnable):
+    MAX_ADDRESSES = 1024
+
     def __init__(self, network_range):
         super().__init__()
         self.network_range = network_range
@@ -72,49 +63,30 @@ class ScanNetworkWorker(QRunnable):
 
     def run(self):
         try:
-            network = ipaddress.IPv4Network(self.network_range, strict=False)
-            total_ips = list(network.hosts())
-            
-            # Limiter le nombre d'IPs scannées si le réseau est trop grand
-            if len(total_ips) > 1024:
-                logger.warning(f"Le réseau {self.network_range} est trop grand. Limitation à 1024 adresses.")
-                total_ips = total_ips[:1024]
-            
-            futures_dict = {}
+            addresses = list(ipaddress.IPv4Network(self.network_range, strict=False).hosts())
+            if len(addresses) > self.MAX_ADDRESSES:
+                logger.warning(f"Le réseau {self.network_range} est trop grand. Limitation à {self.MAX_ADDRESSES} adresses.")
+                addresses = addresses[:self.MAX_ADDRESSES]
             with ThreadPoolExecutor(max_workers=100) as executor:
-                for ip in total_ips:
-                    futures_dict[executor.submit(self.scan_ip, str(ip))] = str(ip)
-                
-                # Traiter les résultats
-                for completed, future in enumerate(as_completed(futures_dict), 1):
+                futures = {executor.submit(self.scan_ip, str(ip)): str(ip) for ip in addresses}
+                for completed, future in enumerate(as_completed(futures), 1):
                     if not self.is_running:
                         break
-                    
-                    ip = futures_dict[future]
-                    try:
-                        info = future.result()
-                        if info:
-                            self.signals.device_found.emit(ip, info)
-                    except Exception as e:
-                        logger.warning(f"Erreur scan {ip}: {e}")
-                    self.signals.progress.emit(completed, len(total_ips))
-                
-            self.signals.finished.emit()
+                    if future.result():
+                        self.signals.device_found.emit(futures[future], future.result())
+                    self.signals.progress.emit(completed, len(addresses))
         except Exception as e:
             logger.error(f"Erreur scan réseau: {e}")
-            self.signals.finished.emit()
-    
-    def scan_ip(self, ip, timeout=0.5):
-        if not self.is_running:
-            return None
-        status, latency = ping(ip, timeout)
-        if not status:
+        self.signals.finished.emit()
+
+    def scan_ip(self, ip):
+        """Nom de l'équipement s'il répond, sinon None"""
+        if not self.is_running or not ping(ip, 0.5)[0]:
             return None
         try:
-            hostname = socket.gethostbyaddr(ip)[0]
-        except Exception:
-            hostname = "Inconnu"
-        return hostname
+            return socket.gethostbyaddr(ip)[0]
+        except (OSError, UnicodeError):
+            return "Inconnu"
 
     def stop(self):
         self.is_running = False

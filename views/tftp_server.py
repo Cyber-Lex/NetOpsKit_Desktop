@@ -1,54 +1,26 @@
-import html
-import sys
 import os
 import select
 import socket
 import struct
+import sys
 import threading
 import time
-import logging
 from datetime import datetime
-from typing import Dict, Optional, Tuple, Any
+from typing import Any, Dict, Optional, Tuple
 
+from PyQt5.QtCore import QObject, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit, 
-    QPushButton, QTextEdit, QLabel, QFileDialog, QMessageBox,
-    QGroupBox, QSpinBox, QComboBox, QProgressBar, QTableWidget,
-    QTableWidgetItem, QHeaderView
+    QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QSpinBox,
+    QVBoxLayout, QWidget
 )
-from PyQt5.QtCore import Qt, QObject, pyqtSignal, QTimer
-from PyQt5.QtGui import QBrush, QColor
 
+from ui.widgets import add_row, append_log, button, fill_interfaces, make_table, save_text, text_view
 from utils.theme_utils import set_state
 
-# Tentative d'importation de netifaces pour obtenir les interfaces réseau
-try:
-    import netifaces
-    NETIFACES_AVAILABLE = True
-except ImportError:
-    NETIFACES_AVAILABLE = False
-
-# -------------------- CONFIGURATION DU LOGGING -------------------- #
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-logger = logging.getLogger("TFTPServer")
-
-# -------------------- CONSTANTES DU PROTOCOLE TFTP -------------------- #
-OPCODE_RRQ = 1    # Read request
-OPCODE_WRQ = 2    # Write request
-OPCODE_DATA = 3   # Data packet
-OPCODE_ACK = 4    # Acknowledgment
-OPCODE_ERROR = 5  # Error
-OPCODE_OACK = 6   # Option Acknowledgment (RFC2347)
-
-# TFTP Error codes
-ERROR_NOT_DEFINED = 0
-ERROR_FILE_NOT_FOUND = 1
-ERROR_ACCESS_VIOLATION = 2
-ERROR_DISK_FULL = 3
-ERROR_ILLEGAL_OPERATION = 4
-ERROR_UNKNOWN_TRANSFER_ID = 5
-ERROR_FILE_EXISTS = 6
-ERROR_NO_SUCH_USER = 7
+# Protocole TFTP (RFC 1350, options RFC 2347)
+OPCODE_RRQ, OPCODE_WRQ, OPCODE_DATA, OPCODE_ACK, OPCODE_ERROR, OPCODE_OACK = range(1, 7)
+ERROR_NOT_DEFINED, ERROR_FILE_NOT_FOUND, ERROR_ACCESS_VIOLATION = range(3)
+ERROR_ILLEGAL_OPERATION, ERROR_FILE_EXISTS = 4, 6
 
 DEFAULT_BLKSIZE = 512  # RFC 1350 : taille imposée quand le client ne négocie rien
 # Pour Windows, on limite la taille de bloc négociée à 1024 octets.
@@ -56,28 +28,24 @@ MAX_ALLOWED_BLKSIZE = 1024 if sys.platform.startswith('win') else 8192
 MAX_RETRIES = 5
 INACTIVE_TIMEOUT = 300  # secondes
 
+
 class TFTPError(Exception):
     """Refus à signaler au client avec un code d'erreur TFTP"""
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
 
-# -------------------- CLASSE DE SIGNALS -------------------- #
-class TFTPServerSignals(QObject):
-    log_message = pyqtSignal(str, str)     # niveau, message
-    client_connected = pyqtSignal(str, dict)   # client_id, infos
-    client_disconnected = pyqtSignal(str)
-    transfer_started = pyqtSignal(str, dict)   # client_id, infos transfert
-    transfer_completed = pyqtSignal(str, bool) # client_id, succès
 
-# -------------------- CLASSE DU SERVEUR TFTP -------------------- #
+class TFTPServerSignals(QObject):
+    log_message = pyqtSignal(str, str)  # niveau, message
+
+
 class TFTPServer:
     def __init__(self, interface='0.0.0.0', port=69, root_dir='./tftp_root', timeout=5.0):
         self.interface = interface
         self.port = port
         self.root_dir = os.path.realpath(root_dir)
         self.timeout = timeout
-        self.clients: Dict[str, Dict[str, Any]] = {}
         self.transfers: Dict[str, Dict[str, Any]] = {}
         self.uploads: Dict[str, Tuple[str, int]] = {}  # fichier en cours d'écriture -> client
         self.lock = threading.Lock()
@@ -97,7 +65,6 @@ class TFTPServer:
         self.sock = sock
         self.running = True
         threading.Thread(target=self._serve, daemon=True).start()
-        logger.info(f"Serveur TFTP démarré sur {self.interface}:{self.port}")
 
     def _serve(self):
         while self.running:
@@ -109,7 +76,7 @@ class TFTPServer:
             except (OSError, ValueError) as e:
                 if self.running:
                     # Windows remonte ici l'erreur ICMP d'un client déjà parti : continuer
-                    logger.error(f"Erreur de réception TFTP : {e}")
+                    self.signals.log_message.emit("error", f"Erreur de réception : {e}")
                     time.sleep(0.1)
 
     def stop(self):
@@ -117,7 +84,6 @@ class TFTPServer:
         self.running = False
         if self.sock:
             self.sock.close()
-        logger.info("Serveur TFTP arrêté")
 
     def handle_client(self, data: bytes, client_addr: Tuple[str, int]):
         """Traite une demande de lecture ou d'écriture, sur un port dédié au transfert"""
@@ -131,7 +97,7 @@ class TFTPServer:
                     raise TFTPError(ERROR_ILLEGAL_OPERATION, "Illegal TFTP operation")
                 filename, options = self.parse_tftp_request(data[2:])
                 direction = 'download' if opcode == OPCODE_RRQ else 'upload'
-                self.signals.log_message.emit("INFO", f"{client_id} : demande de {'lecture' if opcode == OPCODE_RRQ else 'écriture'} de {filename}")
+                self.signals.log_message.emit("info", f"{client_id} : demande de {'lecture' if opcode == OPCODE_RRQ else 'écriture'} de {filename}")
                 filepath = self.resolve_path(filename)
                 if opcode == OPCODE_WRQ and self.uploads.get(filepath) == client_addr:
                     return  # Demande répétée : le transfert en cours renverra son accusé
@@ -143,8 +109,7 @@ class TFTPServer:
                     self.receive_file(sock, client_addr, filepath, options)
                 success = True
             except Exception as e:
-                logger.error(f"Transfert TFTP {client_id} : {e}")
-                self.signals.log_message.emit("ERROR", f"{client_id} : {e}")
+                self.signals.log_message.emit("error", f"{client_id} : {e}")
                 code = e.code if isinstance(e, TFTPError) else ERROR_NOT_DEFINED
                 try:
                     sock.sendto(struct.pack('!HH', OPCODE_ERROR, code) + str(e).encode('utf-8') + b'\x00', client_addr)
@@ -153,7 +118,7 @@ class TFTPServer:
         if recorded:
             with self.lock:
                 self.transfers[client_id]['completed'] = True
-            self.signals.transfer_completed.emit(client_id, success)
+            self.signals.log_message.emit("success" if success else "error", f"Transfert {'réussi' if success else 'échoué'} pour {client_id}")
 
     def parse_tftp_request(self, data: bytes) -> Tuple[str, Dict[str, str]]:
         """Extrait le nom de fichier et les options supportées, ramenées à des valeurs sûres"""
@@ -282,366 +247,162 @@ class TFTPServer:
         with self.lock:
             transfer = self.transfers[client_id]
             transfer['progress'] = done
-            self.clients[client_id]['last_seen'] = datetime.now()
+            transfer['last_seen'] = time.time()
             elapsed = time.time() - transfer['start_time']
             if elapsed > 0 and done:
                 transfer['remaining_time'] = max(0, transfer['file_size'] - done) * elapsed / done
 
     def record_transfer(self, client_id: str, filename: str, direction: str, file_size: int):
-        """Enregistre un nouveau transfert"""
-        client = {'last_seen': datetime.now(), 'files_transferred': [filename]}
-        transfer = {
-            'filename': filename,
-            'direction': direction,
-            'file_size': file_size,
-            'start_time': time.time(),
-            'progress': 0,
-            'completed': False,
-            'remaining_time': -1
-        }
+        now = time.time()
         with self.lock:
-            self.clients[client_id] = client
-            self.transfers[client_id] = transfer
-        self.signals.client_connected.emit(client_id, client)
-        self.signals.transfer_started.emit(client_id, transfer)
+            self.transfers[client_id] = {
+                'filename': filename, 'direction': direction, 'file_size': file_size, 'start_time': now, 'last_seen': now,
+                'progress': 0, 'completed': False, 'remaining_time': None,
+            }
 
-    def get_status(self) -> Dict[str, Any]:
-        """Clients et transferts récents ; oublie les clients inactifs"""
+    def get_transfers(self) -> Dict[str, Dict[str, Any]]:
+        """Transferts récents ; oublie les clients inactifs"""
         with self.lock:
-            now = datetime.now()
-            expired = [client_id for client_id, client in self.clients.items()
-                       if (now - client['last_seen']).total_seconds() > INACTIVE_TIMEOUT]
+            limit = time.time() - INACTIVE_TIMEOUT
+            expired = [client_id for client_id, transfer in self.transfers.items() if transfer['last_seen'] < limit]
             for client_id in expired:
-                del self.clients[client_id]
-                self.transfers.pop(client_id, None)
-            status = {'clients': dict(self.clients), 'transfers': dict(self.transfers)}
+                del self.transfers[client_id]
+            transfers = {client_id: dict(transfer) for client_id, transfer in self.transfers.items()}
         for client_id in expired:
-            self.signals.client_disconnected.emit(client_id)
-        return status
+            self.signals.log_message.emit("info", f"Client déconnecté: {client_id}")
+        return transfers
 
-# -------------------- INTERFACE GRAPHIQUE – TFTP SERVER WIDGET (APPLICATION) -------------------- #
+
+def format_size(size):
+    for unit in ("o", "Ko", "Mo"):
+        if size < 1024:
+            return f"{size} o" if unit == "o" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} Go"
+
+
+def format_duration(seconds):
+    if seconds is None:
+        return "Calcul en cours"
+    minutes, seconds = divmod(int(seconds), 60)
+    return f"{minutes // 60:02d}:{minutes % 60:02d}:{seconds:02d}"
+
+
 class TFTPServerWidget(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    def __init__(self):
+        super().__init__()
         self.server = None
-        self.initUI()
-        self.connectSignals()
-        self.populateInterfaces()
+        self.shown_clients = self.shown_transfers = []
+        layout = QVBoxLayout(self)
 
-        default_root = os.path.abspath("./tftp_root")
-        self.root_dir_edit.setText(default_root)
-
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.refreshStatus)
-        self.timer.start(500)
-
-    def initUI(self):
-        main_layout = QVBoxLayout(self)
-
-        # Groupe de configuration
-        config_group = QGroupBox("Configuration du serveur TFTP")
-        config_layout = QFormLayout()
-
-        # Répertoire racine
-        root_layout = QHBoxLayout()
-        self.root_dir_edit = QLineEdit()
+        config = QGroupBox("Configuration du serveur TFTP")
+        form = QFormLayout(config)
+        row = QHBoxLayout()
+        self.root_dir_edit = QLineEdit(os.path.abspath("tftp_root"))
         self.root_dir_edit.setReadOnly(True)
-        self.root_dir_edit.setPlaceholderText("Sélectionner le répertoire racine pour les fichiers TFTP")
-        self.browse_button = QPushButton("Parcourir...")
-        root_layout.addWidget(self.root_dir_edit)
-        root_layout.addWidget(self.browse_button)
-        config_layout.addRow("Répertoire racine :", root_layout)
-
-        # Port
+        self.browse_button = button("Parcourir...", self.browse_root)
+        row.addWidget(self.root_dir_edit)
+        row.addWidget(self.browse_button)
+        form.addRow("Répertoire racine :", row)
         self.port_spin = QSpinBox()
         self.port_spin.setRange(1, 65535)
         self.port_spin.setValue(69)
         self.port_spin.setToolTip("Port standard TFTP: 69 (requiert admin) ou utilisez un port > 1024.")
-        config_layout.addRow("Port :", self.port_spin)
-
-        # Interface réseau
+        form.addRow("Port :", self.port_spin)
         self.interface_combo = QComboBox()
         self.interface_combo.setToolTip("Sélectionnez l'interface réseau à utiliser")
-        config_layout.addRow("Interface réseau :", self.interface_combo)
+        fill_interfaces(self.interface_combo, loopback=False)
+        form.addRow("Interface réseau :", self.interface_combo)
+        self.status_label = QLabel()
+        form.addRow("Statut :", self.status_label)
+        layout.addWidget(config)
 
-        # Adresse IP locale
-        self.ip_label = QLabel("0.0.0.0")
-        config_layout.addRow("Adresse IP locale :", self.ip_label)
+        actions = QHBoxLayout()
+        self.start_button = button("Démarrer le serveur", self.start_server, "primary")
+        self.stop_button = button("Arrêter le serveur", self.stop_server, "danger")
+        actions.addWidget(self.start_button)
+        actions.addWidget(self.stop_button)
+        actions.addStretch()
+        layout.addLayout(actions)
 
-        # Statut du serveur
-        self.status_label = QLabel("Arrêté")
-        set_state(self.status_label, "idle")
-        config_layout.addRow("Statut :", self.status_label)
+        self.clients_table = make_table(["Adresse IP", "Dernière activité", "Fichiers"], (0, 2))
+        self.transfers_table = make_table(["Fichier", "Client", "Progression", "Type", "Temps restant"], (0, 2))
+        self.log_text = text_view(max_lines=1000)
+        for title, widget in (("Clients connectés", self.clients_table), ("Transferts actifs", self.transfers_table),
+                              ("Journal du serveur TFTP", self.log_text)):
+            group = QGroupBox(title)
+            QVBoxLayout(group).addWidget(widget)
+            layout.addWidget(group)
+        actions = QHBoxLayout()
+        actions.addWidget(button("Effacer le journal", self.log_text.clear))
+        actions.addWidget(button("Enregistrer le journal", lambda: save_text(
+            self, self.log_text.toPlainText(), os.path.join(os.path.expanduser("~"), "tftp_server_log.txt"))))
+        actions.addStretch()
+        layout.addLayout(actions)
+        self.show_running(False)
 
-        config_group.setLayout(config_layout)
-        main_layout.addWidget(config_group)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh_status)
+        self.timer.start(500)
 
-        # Boutons démarrer/arrêter
-        buttons_layout = QHBoxLayout()
-        self.start_button = QPushButton("Démarrer le serveur")
-        self.stop_button = QPushButton("Arrêter le serveur")
-        self.stop_button.setEnabled(False)
-        buttons_layout.addWidget(self.start_button)
-        buttons_layout.addWidget(self.stop_button)
-        main_layout.addLayout(buttons_layout)
+    def log(self, message, level="info"):
+        append_log(self.log_text, f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {message}", level)
 
-        self.start_button.setProperty("kind", "primary")
-        self.stop_button.setProperty("kind", "danger")
-        buttons_layout.addStretch()
-        self.clear_log_button = QPushButton("Effacer le journal")
-        self.save_log_button = QPushButton("Enregistrer le journal")
+    def browse_root(self):
+        folder = QFileDialog.getExistingDirectory(self, "Sélectionner le répertoire racine TFTP", self.root_dir_edit.text())
+        if folder:
+            self.root_dir_edit.setText(folder)
 
-        # Table des clients connectés
-        clients_group = QGroupBox("Clients connectés")
-        clients_layout = QVBoxLayout()
-        self.clients_table = QTableWidget(0, 3)
-        self.clients_table.setHorizontalHeaderLabels(["Adresse IP", "Dernière activité", "Fichiers"])
-        self.clients_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.clients_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.clients_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.clients_table.setAlternatingRowColors(True)
-        clients_layout.addWidget(self.clients_table)
-        clients_group.setLayout(clients_layout)
-        main_layout.addWidget(clients_group)
-
-        # Table des transferts actifs
-        transfers_group = QGroupBox("Transferts actifs")
-        transfers_layout = QVBoxLayout()
-        self.transfers_table = QTableWidget(0, 6)
-        self.transfers_table.setHorizontalHeaderLabels(["Fichier", "Client", "Progression", "Statut", "Type", "Temps restant"])
-        self.transfers_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.transfers_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.transfers_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.transfers_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        self.transfers_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
-        self.transfers_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeToContents)
-        self.transfers_table.setAlternatingRowColors(True)
-        transfers_layout.addWidget(self.transfers_table)
-        transfers_group.setLayout(transfers_layout)
-        main_layout.addWidget(transfers_group)
-
-        # Journal du serveur
-        log_group = QGroupBox("Journal du serveur TFTP")
-        log_layout = QVBoxLayout()
-        self.log_text = QTextEdit()
-        self.log_text.setObjectName("logArea")
-        self.log_text.setReadOnly(True)
-        self.log_text.setLineWrapMode(QTextEdit.WidgetWidth)
-        log_layout.addWidget(self.log_text)
-        log_buttons_layout = QHBoxLayout()
-        log_buttons_layout.addWidget(self.clear_log_button)
-        log_buttons_layout.addWidget(self.save_log_button)
-        log_buttons_layout.addStretch()
-        log_layout.addLayout(log_buttons_layout)
-        log_group.setLayout(log_layout)
-        main_layout.addWidget(log_group)
-
-    def connectSignals(self):
-        self.browse_button.clicked.connect(self.browseRootDir)
-        self.start_button.clicked.connect(self.startServer)
-        self.stop_button.clicked.connect(self.stopServer)
-        self.clear_log_button.clicked.connect(self.clearLog)
-        self.save_log_button.clicked.connect(self.saveLog)
-        self.interface_combo.currentIndexChanged.connect(self.onInterfaceChanged)
-
-    def populateInterfaces(self):
-        self.interface_combo.clear()
-        if NETIFACES_AVAILABLE:
-            for iface in netifaces.interfaces():
-                addrs = netifaces.ifaddresses(iface)
-                if netifaces.AF_INET in addrs:
-                    for addr in addrs[netifaces.AF_INET]:
-                        ip = addr.get('addr', None)
-                        if ip and not ip.startswith("127."):
-                            self.interface_combo.addItem(f"{iface} - {ip}", ip)
-            self.interface_combo.insertItem(0, "Toutes les interfaces (0.0.0.0)", "0.0.0.0")
-        else:
-            self.interface_combo.addItem("Toutes les interfaces (0.0.0.0)", "0.0.0.0")
-            try:
-                local_ip = socket.gethostbyname(socket.gethostname())
-            except Exception:
-                local_ip = "127.0.0.1"
-            self.interface_combo.addItem(f"Interface locale ({local_ip})", local_ip)
-        current_ip = self.interface_combo.itemData(self.interface_combo.currentIndex())
-        self.ip_label.setText(current_ip if current_ip else "0.0.0.0")
-
-    def browseRootDir(self):
-        directory = QFileDialog.getExistingDirectory(self, "Sélectionner le répertoire racine TFTP",
-                                                     self.root_dir_edit.text() or os.path.expanduser("~"))
-        if directory:
-            self.root_dir_edit.setText(directory)
-
-    def startServer(self):
-        root_dir = self.root_dir_edit.text()
-        if not root_dir:
-            QMessageBox.warning(self, "Erreur", "Veuillez sélectionner un répertoire racine")
-            return
-        port = self.port_spin.value()
-        interface = self.interface_combo.currentData()
+    def start_server(self):
+        interface, port = self.interface_combo.currentData(), self.port_spin.value()
         try:
-            self.server = TFTPServer(interface=interface, port=port, root_dir=root_dir, timeout=5)
-            self.server.signals.log_message.connect(self.onServerLog)
-            self.server.signals.client_connected.connect(self.onClientConnected)
-            self.server.signals.client_disconnected.connect(self.onClientDisconnected)
-            self.server.signals.transfer_started.connect(self.onTransferStarted)
-            self.server.signals.transfer_completed.connect(self.onTransferCompleted)
-            self.server.start()
-            
-            self.status_label.setText("En cours d'exécution")
-            set_state(self.status_label, "ok")
-            self.start_button.setEnabled(False)
-            self.stop_button.setEnabled(True)
-            self.port_spin.setEnabled(False)
-            self.browse_button.setEnabled(False)
-            self.interface_combo.setEnabled(False)
-            self.addLogMessage(f"Serveur TFTP démarré sur {interface}:{port}")
-        except Exception as e:
+            server = TFTPServer(interface, port, self.root_dir_edit.text())
+            server.signals.log_message.connect(lambda level, message: self.log(message, level))
+            server.start()
+        except OSError as e:
+            self.log(f"Erreur lors du démarrage du serveur: {e}", "error")
             QMessageBox.critical(self, "Erreur", f"Erreur lors du démarrage: {e}")
-            self.addLogMessage(f"Erreur lors du démarrage du serveur: {e}", error=True)
+            return
+        self.server = server
+        self.show_running(True)
+        self.log(f"Serveur TFTP démarré sur {interface}:{port}")
 
-    def stopServer(self):
-        if self.server:
-            self.server.stop()
-            self.status_label.setText("Arrêté")
-            set_state(self.status_label, "idle")
-            self.start_button.setEnabled(True)
-            self.stop_button.setEnabled(False)
-            self.port_spin.setEnabled(True)
-            self.browse_button.setEnabled(True)
-            self.interface_combo.setEnabled(True)
-            self.addLogMessage("Serveur TFTP arrêté")
+    def stop_server(self):
+        self.server.stop()
+        self.show_running(False)
+        self.log("Serveur TFTP arrêté")
 
-    def onInterfaceChanged(self, index):
-        ip = self.interface_combo.itemData(index)
-        if ip:
-            self.ip_label.setText(ip)
-        else:
-            self.ip_label.setText("0.0.0.0")
+    def show_running(self, running):
+        self.status_label.setText("En cours d'exécution" if running else "Arrêté")
+        set_state(self.status_label, "ok" if running else "idle")
+        self.stop_button.setEnabled(running)
+        for widget in (self.start_button, self.port_spin, self.browse_button, self.interface_combo):
+            widget.setEnabled(not running)
 
-    def onServerLog(self, level, message):
-        self.addLogMessage(message, level)
+    def refresh_status(self):
+        """Ne touche aux tables que si leur contenu a changé et que l'écran est visible"""
+        if not self.server or not self.isVisible():
+            return
+        transfers = self.server.get_transfers()
+        clients = [(client_id, f"{datetime.fromtimestamp(transfer['last_seen']):%H:%M:%S}", transfer['filename'])
+                   for client_id, transfer in transfers.items()]
+        if clients != self.shown_clients:
+            self.shown_clients = clients
+            self.clients_table.setRowCount(0)
+            for client in clients:
+                add_row(self.clients_table, client)
 
-    def addLogMessage(self, message, level="INFO", error=False):
-        timestamp = datetime.now().strftime("[%Y-%m-%d %H:%M:%S] ")
-        if error or level == "ERROR":
-            fmt = "<span style='color:#ff8f80;'>"
-        elif level == "WARNING":
-            fmt = "<span style='color:#f0b95a;'>"
-        elif level == "DEBUG":
-            fmt = "<span style='color:#9fb0bf;'>"
-        else:
-            fmt = "<span>"
-        self.log_text.append(fmt + timestamp + html.escape(message) + "</span>")
-
-    def clearLog(self):
-        self.log_text.clear()
-        self.addLogMessage("Journal effacé.")
-
-    def saveLog(self):
-        log_file, _ = QFileDialog.getSaveFileName(self, "Enregistrer le journal",
-                                                  os.path.join(os.path.expanduser("~"), "tftp_server_log.txt"),
-                                                  "Fichiers texte (*.txt);;Tous les fichiers (*)")
-        if log_file:
-            try:
-                with open(log_file, 'w', encoding='utf-8') as f:
-                    f.write(self.log_text.toPlainText())
-                self.addLogMessage(f"Journal enregistré dans {log_file}")
-            except Exception as e:
-                self.addLogMessage(f"Erreur lors de l'enregistrement du journal: {e}", error=True)
-
-    def refreshStatus(self):
-        if self.server and self.server.running:
-            status = self.server.get_status()
-            self.updateClientsTable(status.get('clients', {}))
-            self.updateTransfersTable(status.get('transfers', {}))
-
-    def updateClientsTable(self, clients):
-        self.clients_table.setRowCount(0)
-        current_time = time.time()
-        for client_id, info in clients.items():
-            last_seen = info.get('last_seen')
-            if last_seen:
-                last_ts = time.mktime(last_seen.timetuple())
-                if current_time - last_ts < 300:
-                    row = self.clients_table.rowCount()
-                    self.clients_table.insertRow(row)
-                    self.clients_table.setItem(row, 0, QTableWidgetItem(client_id))
-                    activity = last_seen.strftime("%H:%M:%S\n%Y-%m-%d")
-                    self.clients_table.setItem(row, 1, QTableWidgetItem(activity))
-                    files = info.get('files_transferred', [])
-                    self.clients_table.setItem(row, 2, QTableWidgetItem(", ".join(files)))
-
-    def updateTransfersTable(self, transfers):
-        self.transfers_table.setRowCount(0)
-        for client_id, transfer in transfers.items():
-            if not transfer.get('completed', False):
-                row = self.transfers_table.rowCount()
-                self.transfers_table.insertRow(row)
-                filename = transfer.get('filename', "Inconnu")
-                self.transfers_table.setItem(row, 0, QTableWidgetItem(filename))
-                self.transfers_table.setItem(row, 1, QTableWidgetItem(client_id))
-                progress_bar = QProgressBar()
-                progress_bar.setRange(0, 100)
-                total = transfer.get('file_size', 0)
-                current = transfer.get('progress', 0)
-                percent = min(100, int(current * 100 / total)) if total else 0
-                progress_bar.setValue(percent)
-                progress_bar.setFormat(f"{percent}% ({self.format_size(current)}/{self.format_size(total)})")
-                progress_bar.setAlignment(Qt.AlignCenter)
-                self.transfers_table.setCellWidget(row, 2, progress_bar)
-                status_text = "En cours" if not transfer.get('completed', False) else "Terminé"
-                status_item = QTableWidgetItem(status_text)
-                if status_text == "En cours":
-                    status_item.setForeground(QBrush(QColor("#6db8f2")))
-                else:
-                    status_item.setForeground(QBrush(QColor("#5fd08a")))
-                self.transfers_table.setItem(row, 3, status_item)
-                typ = "Téléchargement" if transfer.get('direction', '') == 'download' else "Upload"
-                self.transfers_table.setItem(row, 4, QTableWidgetItem(typ))
-                remaining = transfer.get('remaining_time', -1)
-                if remaining < 0:
-                    remaining_text = "Calcul en cours"
-                else:
-                    hrs, rem = divmod(int(remaining), 3600)
-                    mins, secs = divmod(rem, 60)
-                    remaining_text = f"{hrs:02d}:{mins:02d}:{secs:02d}"
-                self.transfers_table.setItem(row, 5, QTableWidgetItem(remaining_text))
-
-    def format_size(self, size_bytes):
-        if size_bytes < 1024:
-            return f"{size_bytes} o"
-        elif size_bytes < 1024 * 1024:
-            return f"{size_bytes/1024:.1f} Ko"
-        elif size_bytes < 1024 * 1024 * 1024:
-            return f"{size_bytes/(1024*1024):.1f} Mo"
-        else:
-            return f"{size_bytes/(1024*1024*1024):.1f} Go"
-
-    # Slots pour les signaux
-    def onClientConnected(self, client_id, info):
-        self.addLogMessage(f"Client connecté: {client_id}")
-        self.refreshStatus()
-
-    def onClientDisconnected(self, client_id):
-        self.addLogMessage(f"Client déconnecté: {client_id}")
-        self.refreshStatus()
-
-    def onTransferStarted(self, client_id, transfer_info):
-        self.addLogMessage(f"Démarrage du transfert: {transfer_info.get('filename', 'Inconnu')} avec {client_id}")
-        self.refreshStatus()
-
-    def onTransferCompleted(self, client_id, success):
-        stat = "réussi" if success else "échoué"
-        self.addLogMessage(f"Transfert {stat} pour {client_id}")
-        self.refreshStatus()
-
-    def get_tftp_server_info(self):
-        """Retourne les informations de configuration du serveur TFTP"""
-        return {
-            'ip_address': self.ip_label.text().strip(),
-            'port': int(self.port_spin.value()),
-            'root_dir': self.root_dir_edit.text().strip(),
-            'running': self.server.running if self.server else False
-        }
-
-
+        active = {client_id: transfer for client_id, transfer in transfers.items() if not transfer['completed']}
+        if list(active) != self.shown_transfers:
+            self.shown_transfers = list(active)
+            self.transfers_table.setRowCount(0)
+            for client_id, transfer in active.items():
+                kind = "Téléchargement" if transfer['direction'] == 'download' else "Upload"
+                row = add_row(self.transfers_table, (transfer['filename'], client_id, "", kind, ""))
+                self.transfers_table.setCellWidget(row, 2, QProgressBar())
+        for row, transfer in enumerate(active.values()):
+            done, total = transfer['progress'], transfer['file_size']
+            progress = self.transfers_table.cellWidget(row, 2)
+            progress.setValue(min(100, done * 100 // total) if total else 0)
+            progress.setFormat(f"%p% ({format_size(done)}/{format_size(total)})")
+            self.transfers_table.item(row, 4).setText(format_duration(transfer['remaining_time']))

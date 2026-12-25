@@ -1,9 +1,7 @@
 PyQt5>=5.15
 paramiko
-scp
 jinja2
 pyserial
-cryptography
 pyarmor
 pyinstaller
 netifaces

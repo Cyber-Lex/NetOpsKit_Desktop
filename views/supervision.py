@@ -1,66 +1,51 @@
-import os
-import sys
-import re
 import ipaddress
 import logging
+import os
 import pickle
+import random
+import re
 from collections import deque
 from datetime import datetime
 
-# Imports pour PyQt5
+from PyQt5.QtCore import QLineF, QRectF, QSize, Qt, QThreadPool, QTimer
+from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton,
-    QGraphicsView, QGraphicsScene, QMenu, QMessageBox, QComboBox,
-    QGraphicsObject, QInputDialog, QGraphicsLineItem, QLabel, QProgressBar, 
-    QTableWidget, QTableWidgetItem, QHeaderView, QGroupBox, QFormLayout, QDialog, QTextEdit,
-    QFrame
+    QComboBox, QDialog, QFormLayout, QGraphicsItem, QGraphicsLineItem, QGraphicsScene, QGraphicsView, QGroupBox, QHBoxLayout,
+    QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProgressBar, QPushButton, QTextEdit, QVBoxLayout,
+    QWidget
 )
-from PyQt5.QtGui import (
-    QBrush, QPen, QColor, QFont, QPainter, QPixmap, QIcon
-)
-from PyQt5.QtCore import (
-    QTimer, QRectF, Qt, pyqtSignal, QThreadPool, QLineF, QPropertyAnimation, QVariantAnimation,
-    QEasingCurve, QPoint
-)
-from PyQt5.QtWidgets import QGraphicsItem
 
-##############################################
-# Import des workers optimisés
-##############################################
-from utils.file_utils import get_data_path
+from ui.dialogs import FramelessDialog
+from ui.widgets import add_row, button, field, make_table
+from utils.file_utils import get_data_path, get_resource_path
 from worker.supervision_worker import PingWorker, ScanNetworkWorker
 
-##############################################
-# Configuration du Logger
-##############################################
+# Type d'équipement -> icône et couleur sur la carte
+TYPES = {
+    "PC": ("pc_icon.png", "#dcdccf"),
+    "Routeur": ("routeur.png", "#f0953f"),
+    "Switch": ("switch.png", "#8fbf5a"),
+    "Switch L3": ("SW3.png", "#4fc0b0"),
+    "Firewall": ("firewall.png", "#b8a0e2"),
+    "Default": ("default_icon.png", "#8a8d7c"),
+}
+ONLINE, OFFLINE = "#8fd06c", "#ff8f80"
+
+
 def setup_logger():
     logger = logging.getLogger("SupervisionApp")
     logger.setLevel(logging.INFO)
     logger.propagate = False  # Sinon chaque ligne sort deux fois dans la console
-    formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
-    
-    # Handler console
-    if not logger.handlers:
-        ch = logging.StreamHandler()
-        ch.setFormatter(formatter)
-        logger.addHandler(ch)
-        
-        # Handler fichier
-        log_dir = "logs"
-        if not os.path.exists(log_dir):
-            os.makedirs(log_dir)
-        date_str = datetime.now().strftime("%Y-%m-%d")
-        fh = logging.FileHandler(f"{log_dir}/app_{date_str}.log")
-        fh.setFormatter(formatter)
-        logger.addHandler(fh)
-    
+    os.makedirs("logs", exist_ok=True)
+    for handler in (logging.StreamHandler(), logging.FileHandler(f"logs/app_{datetime.now():%Y-%m-%d}.log")):
+        handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
+        logger.addHandler(handler)
     return logger
+
 
 logger = setup_logger()
 
-##############################################
-# Fonctions Utilitaires
-##############################################
+
 def validate_ip(ip):
     try:
         ipaddress.ip_address(ip)
@@ -68,1340 +53,549 @@ def validate_ip(ip):
     except ValueError:
         return False
 
+
 def validate_name(name):
-    return name.strip() != "" and all(c.isalnum() or c in ("-", "_", " ", ".") for c in name)
+    return name.strip() != "" and all(c.isalnum() or c in "-_ ." for c in name)
+
+
+def type_icon(kind):
+    return QIcon(get_resource_path(f"resources/map/{TYPES[kind][0]}"))
+
+
+def set_font(painter, size, bold=False):
+    font = painter.font()
+    font.setPixelSize(size)
+    font.setBold(bold)
+    painter.setFont(font)
+
 
 class MapUnpickler(pickle.Unpickler):
     """Carte = données simples : refuser tout objet, un .netmap piégé exécuterait du code"""
     def find_class(self, module, name):
-        if name == "_unpickle_enum":  # line_style des cartes déjà enregistrées, inutilisé
+        if name == "_unpickle_enum":  # line_style des anciennes cartes, inutilisé
             return lambda *_: None
         raise pickle.UnpicklingError(f"objet interdit dans une carte : {module}.{name}")
 
-##############################################
-# StatusBlockEnhanced
-##############################################
-class StatusBlockEnhanced(QGraphicsObject):
-    def __init__(self, width=200, height=150, parent=None):
-        super().__init__(parent)
-        self.width = width
-        self.height = height
-        self.active = 0
-        self.inactive = 0
-        self.warning = 0
-        self.critical = 0
-        self.total_items = 0
-        self.last_update = datetime.now()
+
+class StatusBlock(QGraphicsItem):
+    """Nombre d'équipements actifs et inactifs, déplaçable sur la carte"""
+    def __init__(self):
+        super().__init__()
+        self.active = self.inactive = 0
         self.setFlags(self.ItemIsMovable | self.ItemIsSelectable)
-        self.setAcceptHoverEvents(True)
 
     def boundingRect(self):
-        return QRectF(0, 0, self.width, self.height)
+        return QRectF(0, 0, 200, 112)
 
     def paint(self, painter, option, widget):
-        painter.setRenderHint(QPainter.Antialiasing)
-        rect = self.boundingRect()
-        
-        painter.setBrush(QColor("#202b37"))
-        painter.setPen(QPen(QColor("#ff8f80" if self.inactive else "#3a4b5a"), 1))
-        painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 8, 8)
-        
-        font = QFont(painter.font())
-        font.setPixelSize(14)
-        font.setBold(True)
-        painter.setFont(font)
-        painter.setPen(QColor("#e6ecf1"))
-        painter.drawText(QRectF(14, 10, self.width - 28, 22), Qt.AlignLeft | Qt.AlignVCenter, "Statut réseau")
-        
-        font.setBold(False)
-        font.setPixelSize(13)
-        painter.setFont(font)
-        for row, (label, count, color) in enumerate((
-            ("Actifs", self.active, "#5fd08a"),
-            ("Inactifs", self.inactive, "#ff8f80"),
-            ("Alertes", self.warning, "#f0b95a"),
-            ("Critiques", self.critical, "#ff8f80"),
-        )):
-            line = QRectF(30, 38 + row * 20, self.width - 44, 20)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(color))
-            painter.drawEllipse(QRectF(14, line.center().y() - 4, 8, 8))
-            painter.setPen(QColor("#e6ecf1"))
-            painter.drawText(line, Qt.AlignLeft | Qt.AlignVCenter, label)
-            painter.drawText(line, Qt.AlignRight | Qt.AlignVCenter, str(count))
-        
-        font.setPixelSize(11)
-        painter.setFont(font)
-        painter.setPen(QColor("#9fb0bf"))
-        painter.drawText(QRectF(14, self.height - 26, self.width - 28, 18), Qt.AlignRight,
-                         f"Màj : {self.last_update.strftime('%H:%M:%S')}")
+        painter.setBrush(QColor("#2c2f27"))
+        painter.setPen(QPen(QColor(OFFLINE if self.inactive else "#474b3d"), 1))
+        painter.drawRect(self.boundingRect().adjusted(1, 1, -1, -1))
+        painter.setPen(QColor("#ecebe0"))
+        set_font(painter, 14, True)
+        painter.drawText(QRectF(14, 10, 172, 22), Qt.AlignVCenter, "Statut réseau")
+        set_font(painter, 13)
+        for y, label, count, color in ((36, "Actifs", self.active, ONLINE), (57, "Inactifs", self.inactive, OFFLINE)):
+            painter.fillRect(QRectF(14, y + 6, 8, 8), QColor(color))
+            painter.drawText(QRectF(30, y, 156, 20), Qt.AlignVCenter, label)
+            painter.drawText(QRectF(30, y, 156, 20), Qt.AlignVCenter | Qt.AlignRight, str(count))
+        set_font(painter, 11)
+        painter.setPen(QColor("#b1b3a2"))
+        painter.drawText(QRectF(14, 86, 172, 18), Qt.AlignRight, f"Màj : {datetime.now():%H:%M:%S}")
 
-    def setStatus(self, active, inactive, warning=0, critical=0):
-        self.active = active
-        self.inactive = inactive
-        self.warning = warning
-        self.critical = critical
-        self.total_items = active + inactive + warning + critical
-        self.last_update = datetime.now()
-        self.update()
 
-##############################################
-# ConnectionLine
-##############################################
 class ConnectionLine(QGraphicsLineItem):
-    def __init__(self, start_item, end_item, parent=None):
-        super().__init__(parent)
-        self.start_item = start_item
-        self.end_item = end_item
-        self.id = f"{id(self)}"
-        self.is_active = True
-        self.line_width = 3  # Augmenté pour meilleure visibilité
-        self.line_color = QColor("#3498db")  # Couleur par défaut bleu
-        self.line_style = Qt.DashLine
-        self.pen = QPen(self.line_color, self.line_width, self.line_style)
-        self.setPen(self.pen)
+    def __init__(self, start, end):
+        super().__init__()
+        self.start, self.end = start, end
         self.setZValue(-1)
-        self.update_position()
-        self.update_status()  # Initialiser le statut visuel
+        self.refresh()
 
-    def update_position(self):
-        try:
-            start_center = self.start_item.sceneBoundingRect().center()
-            end_center = self.end_item.sceneBoundingRect().center()
-            new_line = QLineF(start_center, end_center)
-            self.prepareGeometryChange()
-            self.setLine(new_line)
-        except Exception as e:
-            logger.error(f"Erreur mise à jour position ligne: {e}")
-    
-    def update_status(self):
-        """Met à jour l'apparence de la ligne selon l'état des équipements connectés"""
-        try:
-            # Vérifier si les deux équipements sont actifs
-            if self.start_item.reachable and self.end_item.reachable:
-                # Les deux sont joignables - ligne verte vive
-                self.line_color = QColor("#5fd08a")
-                self.is_active = True
-            else:
-                # Au moins un n'est pas joignable - ligne rouge vive
-                self.line_color = QColor("#ff8f80")
-                self.is_active = False
-            
-            # Motif de pointillés plus prononcé et visible
-            dash_pattern = [8, 4]  # 8px de ligne, 4px d'espace
-            pen = QPen(self.line_color, self.line_width, Qt.CustomDashLine)
-            pen.setDashPattern(dash_pattern)
-            pen.setCapStyle(Qt.RoundCap)  # Extrémités arrondies pour un meilleur rendu
-            self.setPen(pen)
-        except Exception as e:
-            logger.error(f"Erreur mise à jour statut ligne: {e}")
-            # Appliquer un style par défaut en cas d'erreur
-            self.setPen(QPen(QColor("#3498db"), self.line_width, Qt.DashLine))
+    def refresh(self):
+        """Suit les deux équipements ; verte s'ils répondent tous les deux"""
+        self.setLine(QLineF(self.start.sceneBoundingRect().center(), self.end.sceneBoundingRect().center()))
+        pen = QPen(QColor(ONLINE if self.start.reachable and self.end.reachable else OFFLINE), 3, Qt.CustomDashLine, Qt.RoundCap)
+        pen.setDashPattern([8, 4])
+        self.setPen(pen)
 
-    def get_save_data(self):
-        return {
-            'id': self.id,
-            'start_item_id': self.start_item.id,
-            'end_item_id': self.end_item.id,
-            'line_width': self.line_width,
-            'line_color': self.line_color.name(),
-            'line_style': int(self.line_style),
-            'is_active': self.is_active
-        }
 
-##############################################
-# PulseEffect et BlinkEffect
-##############################################
-class BlinkEffect(QVariantAnimation):
-    def __init__(self, target, parent=None):
-        super().__init__(parent)
-        self.target = target
-        self.setStartValue(1.0)
-        self.setKeyValueAt(0.5, 0.55)
-        self.setEndValue(1.0)
-        self.setDuration(1200)
-        self.setLoopCount(-1)
-        self.valueChanged.connect(self.update_effect)
-        
-    def update_effect(self, value):
-        if self.target and self.target.scene() is not None:
-            self.target.setOpacity(value)
+class EquipmentItem(QGraphicsItem):
+    WIDTH, HEIGHT = 150, 150
 
-##############################################
-# EquipmentItem Amélioré
-##############################################
-class EquipmentItem(QGraphicsObject):
-    removed = pyqtSignal(object)
-    connectionClicked = pyqtSignal(object)
-    statusChanged = pyqtSignal(object, bool)
-    doubleClicked = pyqtSignal(object)
-
-    def __init__(self, name, ip, icon_path="resources/map/default_icon.png", width=150, height=150, parent=None, eq_id=None):
-        super().__init__(parent)
-        self.name = name
-        self.ip = ip
-        self.width = width
-        self.height = height
+    def __init__(self, board, name, ip, kind, eq_id=None):
+        super().__init__()
+        self.board = board
+        self.name, self.ip = name, ip
+        self.id = eq_id or str(id(self))
         self.reachable = False
         self.ping_history = deque(maxlen=1000)
-        self.critical = False
-        self.warning = False
         self.notes = ""
-        self.detailed_info = {}
-        self.last_state_change = datetime.now()
-        self.uptime = 0
-        self.downtime = 0
-        self.custom_color = None
-        self.icon_path = icon_path
-        self.id = eq_id if eq_id is not None else f"{id(self)}"
+        self.custom_color = None  # Présent dans d'anciennes cartes
         self.setFlags(self.ItemIsMovable | self.ItemIsSelectable | self.ItemSendsGeometryChanges)
-        self.setCacheMode(QGraphicsItem.DeviceCoordinateCache)
-        
-        # Chargement sécurisé de l'icône
-        self.load_icon(icon_path)
-        
-        self.blink_effect = BlinkEffect(self)
-        self.setAcceptHoverEvents(True)
+        self.setCacheMode(self.DeviceCoordinateCache)
+        self.set_kind(kind)
 
-    def load_icon(self, icon_path):
-        """Charge l'icône de manière sécurisée"""
-        try:
-            if icon_path and os.path.exists(icon_path):
-                self.pixmap = QPixmap(icon_path)
-                if self.pixmap.isNull():
-                    logger.warning(f"Impossible de charger l'icône: {icon_path}")
-                    self.create_default_icon()
-            else:
-                # Essayer le chemin par défaut
-                default_path = os.path.join(os.path.dirname(__file__), "..", "resources", "map", "default_icon.png")
-                if os.path.exists(default_path):
-                    self.pixmap = QPixmap(default_path)
-                    if self.pixmap.isNull():
-                        self.create_default_icon()
-                else:
-                    self.create_default_icon()
-        except Exception as e:
-            logger.error(f"Erreur lors du chargement de l'icône {icon_path}: {e}")
-            self.create_default_icon()
-
-    def create_default_icon(self):
-        """Crée une icône par défaut si aucune n'est disponible"""
-        self.pixmap = QPixmap(64, 64)
-        self.pixmap.fill(QColor("#3498db"))
+    def set_kind(self, kind):
+        self.kind = kind
+        # Mise à l'échelle une seule fois, en double résolution pour les écrans denses
+        self.pixmap = QPixmap(get_resource_path(f"resources/map/{TYPES[kind][0]}")).scaled(
+            260, 148, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.pixmap.setDevicePixelRatio(2)
+        self.update()
 
     def boundingRect(self):
-        return QRectF(-5, -5, self.width + 10, self.height + 10)
+        return QRectF(-2, -2, self.WIDTH + 4, self.HEIGHT + 4)
 
     def paint(self, painter, option, widget):
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        base_rect = QRectF(0, 0, self.width, self.height)
-        
-        if not self.reachable:
-            status_text, status_color = "Hors ligne", QColor("#ff8f80")
-        elif self.critical:
-            status_text, status_color = "Critique", QColor("#ff8f80")
-        elif self.warning:
-            status_text, status_color = "Alerte", QColor("#f0b95a")
-        else:
-            status_text, status_color = "En ligne", QColor("#5fd08a")
-        
-        painter.setBrush(self.custom_color.darker(220) if self.custom_color else QColor("#202b37"))
-        painter.setPen(QPen(QColor("#6db8f2"), 2) if self.isSelected() else QPen(status_color.darker(150), 1))
-        painter.drawRoundedRect(base_rect, 8, 8)
-        
-        # Icône
-        icon_rect = QRectF(10, 10, self.width - 20, 76)
-        scaled = self.pixmap.scaled(int(icon_rect.width()), int(icon_rect.height()),
-                                    Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        painter.drawPixmap(int((self.width - scaled.width()) / 2), 10, scaled)
-        
-        font = QFont(painter.font())
-        font.setPixelSize(13)
-        font.setBold(True)
-        painter.setFont(font)
-        painter.setPen(QColor("#e6ecf1"))
-        name = painter.fontMetrics().elidedText(self.name, Qt.ElideRight, self.width - 12)
-        painter.drawText(QRectF(6, 88, self.width - 12, 20), Qt.AlignCenter, name)
-        
-        font.setBold(False)
-        font.setPixelSize(12)
-        painter.setFont(font)
-        painter.setPen(QColor("#b9c6d1"))
-        painter.drawText(QRectF(6, 107, self.width - 12, 18), Qt.AlignCenter, self.ip)
-        
-        painter.setPen(status_color)
-        painter.drawText(QRectF(6, 126, self.width - 12, 18), Qt.AlignCenter, f"●  {status_text}")
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        rect = QRectF(0, 0, self.WIDTH, self.HEIGHT)
+        color = QColor(TYPES[self.kind][1])
+        painter.setBrush(self.custom_color.darker(220) if self.custom_color else QColor("#2c2f27"))
+        painter.setPen(QPen(QColor("#ffffff"), 2) if self.isSelected() else QPen(QColor("#474b3d"), 1))
+        painter.drawRect(rect)
+        painter.fillRect(QRectF(0, 0, self.WIDTH, 5), color)
+        painter.drawPixmap(int(self.WIDTH / 2 - self.pixmap.width() / 4), 12, self.pixmap)
 
-    def update_status(self, reachable, latency=0):
-        changed = reachable != self.reachable or not self.ping_history
-        self.reachable = reachable
+        set_font(painter, 13, True)
+        painter.setPen(QColor("#ecebe0"))
+        name = painter.fontMetrics().elidedText(self.name, Qt.ElideRight, self.WIDTH - 12)
+        painter.drawText(QRectF(6, 88, self.WIDTH - 12, 20), Qt.AlignCenter, name)
+        set_font(painter, 12)
+        painter.setPen(QColor("#c9cabb"))
+        painter.drawText(QRectF(6, 107, self.WIDTH - 12, 18), Qt.AlignCenter, self.ip)
+        painter.setPen(QColor(ONLINE if self.reachable else OFFLINE))
+        painter.drawText(QRectF(6, 126, self.WIDTH - 12, 18), Qt.AlignCenter, "●  En ligne" if self.reachable else "●  Hors ligne")
+
+    def update_status(self, reachable, latency):
         self.ping_history.append((datetime.now(), reachable, latency))
-        if not changed:
-            return
-        self.last_state_change = datetime.now()
-        
-        # Animation
-        try:
-            self.animation = QPropertyAnimation(self, b"opacity")
-            self.animation.setDuration(500)
-            self.animation.setStartValue(0.5)
-            self.animation.setEndValue(1.0)
-            self.animation.start()
-            
-            if not reachable:
-                self.blink_effect.start()
-            else:
-                self.blink_effect.stop()
-                self.setOpacity(1.0)
-        except Exception as e:
-            logger.warning(f"Erreur animation: {e}")
-        
-        self.update()
+        if reachable != self.reachable:
+            self.reachable = reachable
+            self.setOpacity(1.0)
+            self.update()
+
+    def itemChange(self, change, value):
+        if change == self.ItemPositionHasChanged and self.scene():
+            self.board.refresh_lines(self)
+        return super().itemChange(change, value)
 
     def mousePressEvent(self, event):
         if event.modifiers() & Qt.ControlModifier:
-            self.connectionClicked.emit(self)
-            event.accept()
+            self.board.connect_equipment(self)
         else:
             super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
-        # Au relâchement seulement : itemChange est appelé à chaque pixel parcouru
-        self.supervision_widget().auto_save()
+        self.board.auto_save()  # Pas dans itemChange, appelé à chaque pixel parcouru
 
     def mouseDoubleClickEvent(self, event):
-        self.doubleClicked.emit(self)
-
-    def supervision_widget(self):
-        return self.scene().views()[0].parent()
+        self.show_details()
 
     def contextMenuEvent(self, event):
-        """Menu contextuel sécurisé - sans ping ni changement de couleur"""
-        try:
-            menu = QMenu()
-            
-            # Actions principales
-            details_action = menu.addAction("Afficher les détails")
-            details_action.triggered.connect(self.show_details_safe)
-            
-            history_action = menu.addAction("Historique")
-            history_action.triggered.connect(self.show_ping_history_safe)
-            
-            menu.addSeparator()
-            
-            # Actions de modification
-            rename_action = menu.addAction("Renommer")
-            rename_action.triggered.connect(self.rename_equipment_safe)
-            
-            change_icon_action = menu.addAction("Changer l'icône")
-            change_icon_action.triggered.connect(self.change_icon_from_menu_safe)
-            
-            menu.addSeparator()
-            
-            # Actions dangereuses
-            delete_action = menu.addAction("Supprimer")
-            delete_action.triggered.connect(self.remove_equipment_safe)
-            
-            menu.exec_(event.screenPos())
-            
-        except Exception as e:
-            logger.error(f"Erreur menu contextuel: {e}")
-            QMessageBox.critical(None, "Erreur", f"Erreur menu: {str(e)}")
+        menu = QMenu()
+        menu.addAction("Afficher les détails", self.show_details)
+        menu.addAction("Historique", self.show_history)
+        menu.addSeparator()
+        menu.addAction("Renommer", self.rename)
+        menu.addAction("Changer l'icône", self.change_kind)
+        menu.addSeparator()
+        menu.addAction("Supprimer", self.confirm_removal)
+        menu.exec_(event.screenPos())
 
-    def show_details_safe(self):
-        try:
-            self.show_details()
-        except Exception as e:
-            logger.error(f"Erreur affichage détails: {e}")
-            QMessageBox.warning(None, "Erreur", f"Impossible d'afficher les détails: {str(e)}")
+    def show_history(self):
+        if not self.ping_history:
+            QMessageBox.information(self.board, "Historique", "Aucun historique disponible.")
+            return
+        dialog = QDialog(self.board)
+        dialog.setWindowTitle(f"Historique - {self.name}")
+        dialog.resize(600, 400)
+        table = make_table(["Heure", "Statut", "Latence (ms)"], (0, 1, 2))
+        for timestamp, reachable, latency in self.ping_history:
+            row = add_row(table, (f"{timestamp:%H:%M:%S}", "En ligne" if reachable else "Hors ligne", f"{latency:.2f}" if reachable else ""))
+            table.item(row, 1).setForeground(QColor(ONLINE if reachable else OFFLINE))
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(table)
+        layout.addWidget(button("Fermer", dialog.accept))
+        dialog.exec_()
+        dialog.deleteLater()
 
-    def show_ping_history_safe(self):
-        try:
-            if not self.ping_history:
-                QMessageBox.information(None, "Historique", "Aucun historique disponible.")
-                return
-            
-            dialog = QDialog()
-            dialog.setWindowTitle(f"Historique - {self.name}")
-            dialog.resize(600, 400)
-            
-            layout = QVBoxLayout(dialog)
-            
-            table = QTableWidget()
-            table.setColumnCount(3)
-            table.setHorizontalHeaderLabels(["Heure", "Statut", "Latence (ms)"])
-            table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-            
-            table.setRowCount(len(self.ping_history))
-            for i, (timestamp, status, latency) in enumerate(self.ping_history):
-                table.setItem(i, 0, QTableWidgetItem(timestamp.strftime("%H:%M:%S")))
-                status_item = QTableWidgetItem("En ligne" if status else "Hors ligne")
-                status_item.setForeground(QBrush(QColor("#5fd08a" if status else "#ff8f80")))
-                table.setItem(i, 1, status_item)
-                
-                table.setItem(i, 2, QTableWidgetItem(f"{latency:.2f}" if status else ""))
-            
-            layout.addWidget(table)
-            
-            close_btn = QPushButton("Fermer")
-            close_btn.clicked.connect(dialog.accept)
-            layout.addWidget(close_btn)
-            
-            dialog.exec_()
-            
-        except Exception as e:
-            logger.error(f"Erreur historique: {e}")
-            QMessageBox.warning(None, "Erreur", f"Impossible d'afficher l'historique: {str(e)}")
+    def rename(self):
+        name, accepted = QInputDialog.getText(self.board, "Renommer", "Nouveau nom :", text=self.name)
+        if accepted and name.strip():
+            self.name = name.strip()
+            self.update()
+            self.board.auto_save()
 
-    def rename_equipment_safe(self):
-        try:
-            new_name, ok = QInputDialog.getText(None, "Renommer", "Nouveau nom :", text=self.name)
-            if ok and new_name.strip():
-                self.name = new_name.strip()
-                self.update()
-                logger.info(f"Équipement renommé en : {self.name}")
-        except Exception as e:
-            logger.error(f"Erreur renommage: {e}")
-            QMessageBox.warning(None, "Erreur", f"Impossible de renommer: {str(e)}")
+    def change_kind(self):
+        kinds = list(TYPES)
+        kind, accepted = QInputDialog.getItem(self.board, "Changer l'icône", "Choisir :", kinds, kinds.index(self.kind), False)
+        if accepted:
+            self.set_kind(kind)
+            self.board.auto_save()
 
-    def change_icon_from_menu_safe(self):
-        try:
-            self.supervision_widget().change_equipment_icon(self)
-        except Exception as e:
-            logger.error(f"Erreur changement icône: {e}")
-            QMessageBox.warning(None, "Erreur", f"Impossible de changer l'icône: {str(e)}")
-
-    def remove_equipment_safe(self):
-        """Suppression sécurisée de l'équipement - compatible avec ModernMessageBox"""
-        try:
-            # Utiliser une approche simple sans arguments optionnels
-            message_box = QMessageBox()
-            message_box.setWindowTitle("Confirmer")
-            message_box.setText(f"Supprimer '{self.name}' ?")
-            message_box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-            message_box.setDefaultButton(QMessageBox.No)
-            message_box.setIcon(QMessageBox.Question)
-            
-            reply = message_box.exec_()
-            
-            if reply == QMessageBox.Yes:
-                logger.info(f"Suppression de l'équipement confirmée: {self.name}")
-                # Émettre le signal removed pour que le SupervisionWidget puisse gérer la suppression
-                self.removed.emit(self)
-        except Exception as e:
-            logger.error(f"Erreur suppression: {e}")
-            QMessageBox.warning(None, "Erreur", f"Impossible de supprimer: {str(e)}")
+    def confirm_removal(self):
+        if QMessageBox.question(self.board, "Confirmer", f"Supprimer « {self.name} » ?",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            self.board.remove_equipment(self)
 
     def show_details(self):
-        try:
-            dialog = QDialog()
-            dialog.setWindowTitle(f"Détails - {self.name}")
-            dialog.resize(500, 400)
-            
-            layout = QVBoxLayout(dialog)
-            
-            # Informations
-            info_group = QGroupBox("Informations")
-            info_layout = QFormLayout(info_group)
-            
-            name_edit = QLineEdit(self.name)
-            ip_edit = QLineEdit(self.ip)
-            
-            status_text = "En ligne" if self.reachable else "Hors ligne"
-            status_label = QLabel(status_text)
-            
-            info_layout.addRow("Nom :", name_edit)
-            info_layout.addRow("IP :", ip_edit)
-            info_layout.addRow("Statut :", status_label)
-            
-            layout.addWidget(info_group)
-            
-            # Notes
-            notes_group = QGroupBox("Notes")
-            notes_layout = QVBoxLayout(notes_group)
-            notes_edit = QTextEdit(self.notes)
-            notes_layout.addWidget(notes_edit)
-            layout.addWidget(notes_group)
-            
-            # Boutons
-            buttons_layout = QHBoxLayout()
-            save_btn = QPushButton("Sauvegarder")
-            close_btn = QPushButton("Fermer")
-            buttons_layout.addWidget(save_btn)
-            buttons_layout.addWidget(close_btn)
-            layout.addLayout(buttons_layout)
-            
-            def save_changes():
-                if validate_name(name_edit.text()) and validate_ip(ip_edit.text()):
-                    self.name = name_edit.text().strip()
-                    self.ip = ip_edit.text().strip()
-                    self.notes = notes_edit.toPlainText()
-                    self.update()
-                    dialog.accept()
-                else:
-                    QMessageBox.warning(dialog, "Erreur", "Nom ou IP invalide!")
-            
-            save_btn.clicked.connect(save_changes)
-            close_btn.clicked.connect(dialog.reject)
-            
-            dialog.exec_()
-            
-        except Exception as e:
-            logger.error(f"Erreur détails: {e}")
+        dialog = QDialog(self.board)
+        dialog.setWindowTitle(f"Détails - {self.name}")
+        dialog.resize(500, 400)
+        layout = QVBoxLayout(dialog)
+        info = QGroupBox("Informations")
+        form = QFormLayout(info)
+        name_edit, ip_edit = field(form, "Nom :"), field(form, "IP :")
+        name_edit.setText(self.name)
+        ip_edit.setText(self.ip)
+        form.addRow("Statut :", QLabel("En ligne" if self.reachable else "Hors ligne"))
+        layout.addWidget(info)
+        notes = QGroupBox("Notes")
+        notes_edit = QTextEdit()
+        notes_edit.setPlainText(self.notes)
+        QVBoxLayout(notes).addWidget(notes_edit)
+        layout.addWidget(notes)
 
-    def remove_equipment(self):
-        try:
-            self.removed.emit(self)
-            if self.scene():
-                self.scene().removeItem(self)
-        except Exception as e:
-            logger.error(f"Erreur suppression simple: {e}")
+        def save():
+            if not validate_name(name_edit.text()) or not validate_ip(ip_edit.text().strip()):
+                QMessageBox.warning(dialog, "Erreur", "Nom ou IP invalide !")
+                return
+            self.name, self.ip, self.notes = name_edit.text().strip(), ip_edit.text().strip(), notes_edit.toPlainText()
+            self.update()
+            self.board.auto_save()
+            dialog.accept()
 
-    def itemChange(self, change, value):
-        # Les liens suivent l'équipement déplacé
-        if change == QGraphicsItem.ItemPositionHasChanged and self.scene():
-            self.supervision_widget().update_connections()
-        return super().itemChange(change, value)
+        actions = QHBoxLayout()
+        actions.addWidget(button("Sauvegarder", save, "primary"))
+        actions.addWidget(button("Fermer", dialog.reject))
+        layout.addLayout(actions)
+        dialog.exec_()
+        dialog.deleteLater()
 
-##############################################
-# SupervisionWidget (Interface Principale)
-##############################################
+
+class ScanResultsDialog(FramelessDialog):
+    def __init__(self, board, devices):
+        super().__init__(board, "Résultats du scan réseau")
+        self.board = board
+        self.setMinimumSize(820, 520)
+        count = QLabel(f"Appareils découverts : {len(devices)}")
+        count.setProperty("role", "hint")
+        self.body.addWidget(count)
+        search = QLineEdit()
+        search.setPlaceholderText("Rechercher par IP ou par nom")
+        search.textChanged.connect(self.filter_table)
+        self.body.addWidget(search)
+
+        self.table = make_table(["IP", "Nom", "Type", "Action"], (1,))
+        for column, width in ((0, 180), (2, 180), (3, 150)):
+            self.table.horizontalHeader().setSectionResizeMode(column, self.table.horizontalHeader().Fixed)
+            self.table.setColumnWidth(column, width)
+        self.table.verticalHeader().setDefaultSectionSize(46)
+        icons = {kind: type_icon(kind) for kind in TYPES}
+        for ip, hostname in devices.items():
+            row = add_row(self.table, (ip, hostname))
+            self.table.item(row, 1).setToolTip(hostname)
+            kinds = QComboBox()
+            kinds.setIconSize(QSize(22, 22))
+            for kind, icon in icons.items():
+                kinds.addItem(icon, kind)
+            self.table.setCellWidget(row, 2, kinds)
+            self.table.setCellWidget(row, 3, button("Ajouter", lambda row=row: self.add_device(row)))
+        self.body.addWidget(self.table)
+        self.body.addWidget(button("Fermer", self.reject), 0, Qt.AlignRight)
+        # Sinon Entrée dans la recherche déclenche un bouton
+        for widget in self.findChildren(QPushButton):
+            widget.setAutoDefault(False)
+
+    def filter_table(self, text):
+        for row in range(self.table.rowCount()):
+            self.table.setRowHidden(row, not any(text.lower() in self.table.item(row, column).text().lower() for column in (0, 1)))
+
+    def add_device(self, row):
+        ip, hostname = (self.table.item(row, column).text() for column in (0, 1))
+        if self.board.add_selected_device(ip, hostname, self.table.cellWidget(row, 2).currentText()):
+            self.table.cellWidget(row, 3).setEnabled(False)
+            self.table.cellWidget(row, 3).setText("Ajouté")
+
+
 class SupervisionWidget(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    def __init__(self):
+        super().__init__()
         self.equipment_items = {}
         self.connection_lines = {}
-        self.connection_start_item = None
+        self.connection_start = None
+        self.discovered_devices = {}
+        self.network_scan_worker = None
+        self.auto_save_path = None  # Reste vide si le dossier de données est inaccessible
         self.threadpool = QThreadPool()
         self.threadpool.setMaxThreadCount(20)
-        self.network_scan_worker = None
-        
-        self.initUI()
-        self.setup_timers()
-        self.setup_auto_save()  # Remplacer setup_auto_save() ici
 
-    def setup_timers(self):
-        """Configuration des timers"""
-        self.status_timer = QTimer(self)
-        self.status_timer.timeout.connect(self.refresh_status)
-        self.status_timer.start(30000)
-
-    def setup_auto_save(self):
-        """Configuration de la sauvegarde automatique"""
-        self.auto_save_path = None  # Reste vide si le dossier de données est inaccessible
-        try:
-            self.auto_save_path = get_data_path("autosave.netmap")
-            
-            # Charger la sauvegarde existante
-            if os.path.exists(self.auto_save_path):
-                if not self.load_map(self.auto_save_path):
-                    # Sinon la prochaine sauvegarde automatique écraserait la carte illisible
-                    os.replace(self.auto_save_path, self.auto_save_path + ".illisible")
-                    logger.error(f"Carte illisible conservée dans {self.auto_save_path}.illisible")
-            
-            # Configurer le timer de sauvegarde automatique
-            self.auto_save_timer = QTimer(self)
-            self.auto_save_timer.timeout.connect(self.auto_save)
-            self.auto_save_timer.start(60000)  # Sauvegarde toutes les minutes
-            
-        except Exception as e:
-            logger.error(f"Erreur configuration sauvegarde: {e}")
-
-    def initUI(self):
-        main_layout = QVBoxLayout(self)
-        
-        controls_layout = QVBoxLayout()
-        main_layout.addLayout(controls_layout)
-        
-        # Contrôles d'équipement
-        equipment_controls = QHBoxLayout()
-        self.name_edit = QLineEdit()
+        layout = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        self.name_edit, self.ip_edit = QLineEdit(), QLineEdit()
         self.name_edit.setPlaceholderText("Nom de l'équipement")
-        self.ip_edit = QLineEdit()
         self.ip_edit.setPlaceholderText("IP (ou sous-réseau)")
-        self.icon_combo = QComboBox()
-        self.icon_combo.addItems(["PC", "Routeur", "Switch", "Switch L3", "Firewall", "Default"])
-        self.add_button = QPushButton("Ajouter")
-        self.add_button.clicked.connect(self.add_equipment)
-        self.scan_button = QPushButton("Scanner le réseau")
-        self.scan_button.setProperty("kind", "primary")
-        self.scan_button.clicked.connect(self.start_network_discovery)
-        
-        equipment_controls.addWidget(self.name_edit)
-        equipment_controls.addWidget(self.ip_edit)
-        equipment_controls.addWidget(self.icon_combo)
-        equipment_controls.addWidget(self.add_button)
-        equipment_controls.addWidget(self.scan_button)
-        controls_layout.addLayout(equipment_controls)
-        
-        # Barre de progression
-        progress_layout = QHBoxLayout()
+        self.kind_combo = QComboBox()
+        self.kind_combo.setIconSize(QSize(20, 20))
+        for kind in TYPES:
+            self.kind_combo.addItem(type_icon(kind), kind)
+        self.scan_button = button("Scanner le réseau", self.start_network_discovery, "primary")
+        for widget in (self.name_edit, self.ip_edit, self.kind_combo, button("Ajouter", self.add_equipment), self.scan_button):
+            controls.addWidget(widget)
+        layout.addLayout(controls)
+
+        progress = QHBoxLayout()
         self.progress_bar = QProgressBar()
-        self.progress_bar.setTextVisible(True)
-        self.progress_bar.setFormat("Prêt")
         self.progress_bar.setValue(0)
-        self.cancel_scan_button = QPushButton("Annuler le scan")
-        self.cancel_scan_button.setProperty("kind", "danger")
-        self.cancel_scan_button.clicked.connect(self.cancel_network_scan)
-        self.cancel_scan_button.setVisible(False)
-        progress_layout.addWidget(self.progress_bar, 1)
-        progress_layout.addWidget(self.cancel_scan_button, 0)
-        controls_layout.addLayout(progress_layout)
-        
-        # Scène graphique
-        self.scene = QGraphicsScene()
-        self.scene.setBackgroundBrush(Qt.transparent)
-        self.scene.setSceneRect(0, 0, 800, 600)
+        self.progress_bar.setFormat("Prêt")
+        self.cancel_scan_button = button("Annuler le scan", self.cancel_network_scan, "danger")
+        self.cancel_scan_button.hide()
+        progress.addWidget(self.progress_bar, 1)
+        progress.addWidget(self.cancel_scan_button)
+        layout.addLayout(progress)
+
+        self.scene = QGraphicsScene(0, 0, 800, 600)
         self.view = QGraphicsView(self.scene)
         self.view.setRenderHint(QPainter.Antialiasing)
-        main_layout.addWidget(self.view)
-        
-        # Bloc de statut
-        self.status_block = StatusBlockEnhanced(width=200, height=150)
-        self.scene.addItem(self.status_block)
+        layout.addWidget(self.view)
+        self.status_block = StatusBlock()
         self.status_block.setPos(580, 10)
-        
-    def get_icon_path(self, icon_choice):
-        """Retourne le chemin vers l'icône sélectionnée"""
+        self.scene.addItem(self.status_block)
+
+        self.setup_timers()
+        self.setup_auto_save()
+
+    def setup_timers(self):
+        for period, action in ((30000, self.refresh_status), (60000, self.auto_save), (600, self.blink)):
+            timer = QTimer(self)
+            timer.timeout.connect(action)
+            timer.start(period)
+
+    def setup_auto_save(self):
         try:
-            # Déterminer le chemin de base
-            if getattr(sys, 'frozen', False):
-                base_path = os.path.join(os.path.dirname(sys.executable), "resources", "map")
-            else:
-                base_path = os.path.join(os.path.dirname(__file__), "..", "resources", "map")
+            self.auto_save_path = get_data_path("autosave.netmap")
+            if os.path.exists(self.auto_save_path) and not self.load_map(self.auto_save_path):
+                # Sinon la prochaine sauvegarde automatique écraserait la carte illisible
+                os.replace(self.auto_save_path, self.auto_save_path + ".illisible")
+                logger.error(f"Carte illisible conservée dans {self.auto_save_path}.illisible")
+        except OSError as e:
+            self.auto_save_path = None
+            logger.error(f"Carte non sauvegardée automatiquement : {e}")
 
-            # Créer le dossier resources/map s'il n'existe pas
-            os.makedirs(base_path, exist_ok=True)
-            
-            # Si icon_choice est déjà un nom de fichier .png, l'utiliser directement
-            if icon_choice.endswith('.png'):
-                icon_path = os.path.join(base_path, icon_choice)
-            else:
-                # Table de correspondance nom -> fichier
-                icon_mapping = {
-                    "PC": "pc_icon.png",
-                    "Routeur": "routeur.png", 
-                    "Switch": "switch.png",
-                    "Switch L3": "SW3.png",
-                    "Firewall": "firewall.png",
-                    "Default": "default_icon.png"
-                }
-                icon_filename = icon_mapping.get(icon_choice, "default_icon.png")
-                icon_path = os.path.join(base_path, icon_filename)
+    def blink(self):
+        """Fait clignoter les équipements qui ne répondent pas, seulement quand la carte est visible"""
+        if self.isVisible():
+            for equipment in self.equipment_items.values():
+                if not equipment.reachable and equipment.ping_history:
+                    equipment.setOpacity(1.0 if equipment.opacity() < 1 else 0.55)
 
-            # Si l'icône n'existe pas, essayer le chemin de développement
-            if not os.path.exists(icon_path):
-                dev_path = os.path.join(os.path.dirname(__file__), "..", "resources", "map", os.path.basename(icon_path))
-                if os.path.exists(dev_path):
-                    import shutil
-                    shutil.copy2(dev_path, icon_path)
-            
-            return icon_path
+    def place_equipment(self, name, ip, kind, x=None, y=None, eq_id=None):
+        """Pose un équipement sur la carte, à un endroit libre au hasard sans position donnée"""
+        equipment = EquipmentItem(self, name, ip, kind, eq_id)
+        rect = self.scene.sceneRect()
+        equipment.setPos(random.randint(50, int(rect.width()) - equipment.WIDTH - 50) if x is None else x,
+                         random.randint(50, int(rect.height()) - equipment.HEIGHT - 50) if y is None else y)
+        self.scene.addItem(equipment)
+        self.equipment_items[equipment.id] = equipment
+        return equipment
 
-        except Exception as e:
-            logger.error(f"Erreur get_icon_path: {e}")
-            # En cas d'erreur, retourner le chemin de l'icône par défaut
-            return os.path.join(base_path, "default_icon.png")
+    def register(self, equipment):
+        self.update_status_text()
+        self.ping_equipment(equipment)
+        self.auto_save()
+        logger.info(f"Équipement ajouté : {equipment.name} ({equipment.ip})")
 
     def add_equipment(self):
+        name, ip = self.name_edit.text().strip(), self.ip_edit.text().strip()
+        if not validate_name(name) or not validate_ip(ip):
+            QMessageBox.critical(self, "Erreur", "IP invalide." if validate_name(name) else "Nom invalide.")
+            return
+        center = self.scene.sceneRect().center()
+        self.register(self.place_equipment(name, ip, self.kind_combo.currentText(),
+                                           center.x() - EquipmentItem.WIDTH / 2, center.y() - EquipmentItem.HEIGHT / 2))
+        self.name_edit.clear()
+        self.ip_edit.clear()
+        self.kind_combo.setCurrentText("Default")
+
+    def add_selected_device(self, ip, hostname, kind):
+        """Ajoute un appareil trouvé par le scan ; renvoie False s'il n'a pas été ajouté"""
+        if any(equipment.ip == ip for equipment in self.equipment_items.values()):
+            QMessageBox.warning(self, "Attention", f"L'IP {ip} est déjà présente sur la carte")
+            return False
         try:
-            name = self.name_edit.text().strip()
-            ip = self.ip_edit.text().strip()
-            icon_choice = self.icon_combo.currentText()
-            
-            if not validate_name(name):
-                QMessageBox.critical(self, "Erreur", "Nom invalide.")
-                return
-            if not validate_ip(ip):
-                QMessageBox.critical(self, "Erreur", "IP invalide.")
-                return
-            
-            icon_path = self.get_icon_path(icon_choice)
-            
-            equipment = EquipmentItem(name, ip, icon_path)
-            equipment.connectionClicked.connect(self.on_equipment_connection_clicked)
-            equipment.removed.connect(self.remove_equipment)
-            equipment.statusChanged.connect(self.update_status_text)
-            equipment.doubleClicked.connect(self.show_equipment_details)
-            
-            # Position au centre
-            scene_rect = self.scene.sceneRect()
-            x = (scene_rect.width() - equipment.width) / 2
-            y = (scene_rect.height() - equipment.height) / 2
-            equipment.setPos(x, y)
-            
-            self.scene.addItem(equipment)
-            self.equipment_items[equipment.id] = equipment
-            
-            # Reset des champs
-            self.name_edit.clear()
-            self.ip_edit.clear()
-            self.icon_combo.setCurrentText("Default")
-            
-            self.update_status_text()
-            self.ping_equipment(equipment)
-            self.auto_save()
-            
-            logger.info(f"Équipement ajouté : {name} ({ip})")
-            
+            self.register(self.place_equipment(f"Device_{ip}" if hostname == "Inconnu" else hostname, ip, kind))
+            return True
         except Exception as e:
             logger.error(f"Erreur ajout équipement: {e}")
-            QMessageBox.critical(self, "Erreur", f"Impossible d'ajouter l'équipement: {str(e)}")
-
-    def ping_equipment(self, equipment):
-        """Lance un ping pour un équipement"""
-        try:
-            worker = PingWorker(equipment)
-            worker.signals.finished.connect(self.on_ping_finished)
-            self.threadpool.start(worker)
-        except Exception as e:
-            logger.error(f"Erreur ping équipement: {e}")
-
-    def on_ping_finished(self, equipment, status, latency):
-        """Callback après ping"""
-        try:
-            equipment.update_status(status, latency)
-            self.update_status_text()
-            self.update_connection_status(equipment)  # Mise à jour des connexions de cet équipement
-        except Exception as e:
-            logger.error(f"Erreur callback ping: {e}")
-
-    def update_connection_status(self, equipment):
-        """Met à jour le statut visuel des connexions liées à un équipement"""
-        try:
-            # Parcourir toutes les connexions pour trouver celles liées à cet équipement
-            for line in self.connection_lines.values():
-                if line.start_item == equipment or line.end_item == equipment:
-                    # Mettre à jour le statut visuel de la ligne
-                    line.update_status()
-        except Exception as e:
-            logger.error(f"Erreur mise à jour statut connexions: {e}")
-
-    def refresh_status(self):
-        """Actualise le statut de tous les équipements"""
-        try:
-            for equipment in list(self.equipment_items.values()):
-                self.ping_equipment(equipment)
-        except Exception as e:
-            logger.error(f"Erreur refresh statut: {e}")
-
-    def update_status_text(self):
-        """Met à jour le bloc de statut"""
-        try:
-            active = sum(1 for e in self.equipment_items.values() if e.reachable)
-            inactive = sum(1 for e in self.equipment_items.values() if not e.reachable)
-            self.status_block.setStatus(active, inactive, 0, 0)
-            
-            if not (self.progress_bar.text() == "Scan en cours..." or 
-                   self.progress_bar.text().startswith("Scan: ")):
-                self.progress_bar.setFormat(f"Màj: {datetime.now().strftime('%H:%M:%S')}")
-        except Exception as e:
-            logger.error(f"Erreur mise à jour statut: {e}")
+            QMessageBox.critical(self, "Erreur", f"Impossible d'ajouter l'équipement: {e}")
+            return False
 
     def remove_equipment(self, equipment):
-        """Supprime un équipement - corrigée pour éviter les bugs"""
-        try:
-            if equipment is None:
-                logger.error("Tentative de suppression d'un équipement null")
-                return
-                
-            if equipment.id in self.equipment_items:
-                logger.info(f"Début de suppression de l'équipement {equipment.name} (ID: {equipment.id})")
-                
-                # 1. Supprimer les connexions associées
-                lines_to_remove = []
-                for line_id, line in list(self.connection_lines.items()):
-                    try:
-                        if (line.start_item == equipment or line.end_item == equipment):
-                            logger.debug(f"Suppression connexion {line_id}")
-                            if line.scene() is not None:
-                                self.scene.removeItem(line)
-                            lines_to_remove.append(line_id)
-                    except Exception as e:
-                        logger.warning(f"Erreur lors de la suppression de ligne {line_id}: {e}")
-                        lines_to_remove.append(line_id)
-                
-                # 2. Nettoyer les références aux lignes
-                for line_id in lines_to_remove:
-                    if line_id in self.connection_lines:
-                        del self.connection_lines[line_id]
-                
-                # 3. Supprimer l'équipement de la scène
-                try:
-                    if equipment.scene() is not None:
-                        self.scene.removeItem(equipment)
-                except Exception as e:
-                    logger.error(f"Erreur suppression de la scène: {e}")
-                
-                # 4. Supprimer de notre dictionnaire 
-                if equipment.id in self.equipment_items:
-                    del self.equipment_items[equipment.id]
-                
-                # 5. Mettre à jour l'interface
-                self.update_status_text()
-                self.auto_save()
-                
-                logger.info(f"Équipement supprimé avec succès: {equipment.name}")
-            else:
-                logger.warning(f"Tentative de suppression d'un équipement non référencé: {equipment.id}")
-                
-        except Exception as e:
-            logger.error(f"Erreur critique suppression équipement: {e}")
-            QMessageBox.critical(self, "Erreur", f"Erreur lors de la suppression: {str(e)}")
+        for line_id, line in list(self.connection_lines.items()):
+            if equipment in (line.start, line.end):
+                self.scene.removeItem(line)
+                del self.connection_lines[line_id]
+        if self.connection_start is equipment:
+            self.connection_start = None
+        self.scene.removeItem(equipment)
+        del self.equipment_items[equipment.id]
+        QTimer.singleShot(0, lambda: equipment)  # Le garder en vie : la demande vient souvent de son propre menu
+        self.update_status_text()
+        self.auto_save()
+        logger.info(f"Équipement supprimé : {equipment.name}")
 
-    def on_equipment_connection_clicked(self, equipment):
-        """Gère les clics pour créer des connexions"""
-        try:
-            if self.connection_start_item is None:
-                self.connection_start_item = equipment
-                equipment.setOpacity(0.7)
-                logger.info(f"Point de départ : {equipment.name}")
-            else:
-                if equipment == self.connection_start_item:
-                    self.connection_start_item.setOpacity(1.0)
-                    self.connection_start_item = None
-                    logger.info("Connexion annulée")
-                    return
-                
-                connection_line = ConnectionLine(self.connection_start_item, equipment)
-                self.scene.addItem(connection_line)
-                self.connection_lines[connection_line.id] = connection_line
-                
-                logger.info(f"Connexion créée : {self.connection_start_item.name} - {equipment.name}")
-                
-                self.connection_start_item.setOpacity(1.0)
-                self.connection_start_item = None
-                self.auto_save()
-                
-        except Exception as e:
-            logger.error(f"Erreur connexion: {e}")
+    def connect_equipment(self, equipment):
+        """Ctrl + clic sur deux équipements les relie ; deux fois sur le même annule"""
+        start, self.connection_start = self.connection_start, None
+        if start is None:
+            self.connection_start = equipment
+            equipment.setOpacity(0.7)
+            return
+        start.setOpacity(1.0)
+        if start is not equipment:
+            self.add_line(start, equipment)
+            self.auto_save()
 
-    def update_connections(self):
-        """Met à jour les positions des connexions"""
-        try:
-            for line in list(self.connection_lines.values()):
-                if not line.scene():
-                    if line.id in self.connection_lines:
-                        del self.connection_lines[line.id]
-                else:
-                    line.update_position()
-        except Exception as e:
-            logger.error(f"Erreur mise à jour connexions: {e}")
+    def add_line(self, start, end, line_id=None):
+        line = ConnectionLine(start, end)
+        self.scene.addItem(line)
+        self.connection_lines[line_id or str(id(line))] = line
 
-    def change_equipment_icon(self, equipment):
-        """Change l'icône d'un équipement"""
-        try:
-            icons = ["PC", "Routeur", "Switch", "Switch L3", "Firewall", "Default"]
-            current_icon = "Default"
-            
-            # Déterminer l'icône actuelle
-            icon_filename = os.path.basename(equipment.icon_path)
-            icon_type_map = {
-                "pc_icon.png": "PC",
-                "routeur.png": "Routeur", 
-                "switch.png": "Switch",
-                "SW3.png": "Switch L3",
-                "firewall.png": "Firewall",
-                "default_icon.png": "Default"
-            }
-            current_icon = icon_type_map.get(icon_filename, "Default")
-            
-            current_index = icons.index(current_icon) if current_icon in icons else 0
-            
-            icon, ok = QInputDialog.getItem(
-                self, 
-                "Changer l'icône",
-                "Choisir :",
-                icons,
-                current_index,
-                False
-            )
-            
-            if ok and icon:
-                new_icon_path = self.get_icon_path(icon)
-                equipment.icon_path = new_icon_path
-                equipment.load_icon(new_icon_path)
-                equipment.update()
-                self.auto_save()
-                logger.info(f"Icône changée : {equipment.name} -> {icon}")
-                
-        except Exception as e:
-            logger.error(f"Erreur changement icône: {e}")
-            QMessageBox.warning(self, "Erreur", f"Impossible de changer l'icône: {str(e)}")
+    def refresh_lines(self, equipment):
+        for line in self.connection_lines.values():
+            if equipment in (line.start, line.end):
+                line.refresh()
 
-    def show_equipment_details(self, equipment):
-        """Affiche les détails d'un équipement"""
-        try:
-            equipment.show_details()
-        except Exception as e:
-            logger.error(f"Erreur affichage détails: {e}")
+    def ping_equipment(self, equipment):
+        worker = PingWorker(equipment)
+        worker.signals.finished.connect(self.on_ping_finished)
+        self.threadpool.start(worker)
+
+    def on_ping_finished(self, equipment, reachable, latency):
+        equipment.update_status(reachable, latency)
+        self.update_status_text()
+        self.refresh_lines(equipment)
+
+    def refresh_status(self):
+        for equipment in self.equipment_items.values():
+            self.ping_equipment(equipment)
+
+    def update_status_text(self):
+        self.status_block.active = sum(equipment.reachable for equipment in self.equipment_items.values())
+        self.status_block.inactive = len(self.equipment_items) - self.status_block.active
+        self.status_block.update()
+        if self.scan_button.isEnabled():
+            self.progress_bar.setFormat(f"Màj: {datetime.now():%H:%M:%S}")
 
     def start_network_discovery(self):
-        """Lance la découverte réseau"""
+        subnet = self.ip_edit.text().strip() or "192.168.1.0/24"
+        # Préfixe court accepté : « 192.168.1 » équivaut à 192.168.1.0/24
+        if "/" not in subnet and subnet.rstrip(".").count(".") == 2:
+            subnet = subnet.rstrip(".") + ".0/24"
         try:
-            subnet = self.ip_edit.text().strip() or "192.168.1.0/24"
-            
-            # Préfixe court accepté : « 192.168.1 » équivaut à 192.168.1.0/24
-            if "/" not in subnet and subnet.rstrip(".").count(".") == 2:
-                subnet = subnet.rstrip(".") + ".0/24"
-            try:
-                ipaddress.IPv4Network(subnet, strict=False)
-            except ValueError:
-                QMessageBox.warning(self, "Erreur", f"Réseau invalide : {subnet}\nExemples : 192.168.1.0/24 ou 192.168.1")
-                return
-            
-            self.network_scan_worker = ScanNetworkWorker(subnet)
-            self.discovered_devices = {}  # Dictionnaire pour stocker les appareils découverts
-            self.network_scan_worker.signals.device_found.connect(self.on_device_discovered)
-            self.network_scan_worker.signals.progress.connect(self.on_scan_progress)
-            self.network_scan_worker.signals.finished.connect(self.on_scan_finished)
-            
-            self.progress_bar.setValue(0)
-            self.progress_bar.setFormat("Scan en cours...")
-            self.cancel_scan_button.setVisible(True)
-            self.scan_button.setEnabled(False)
-            
-            # Démarrer le worker
-            self.threadpool.start(self.network_scan_worker)
-            logger.info(f"Scan réseau lancé : {subnet}")
-            
-        except Exception as e:
-            logger.error(f"Erreur scan réseau: {e}")
-            QMessageBox.critical(self, "Erreur", f"Impossible de lancer le scan: {str(e)}")
+            ipaddress.IPv4Network(subnet, strict=False)
+        except ValueError:
+            QMessageBox.warning(self, "Erreur", f"Réseau invalide : {subnet}\nExemples : 192.168.1.0/24 ou 192.168.1")
+            return
+        self.discovered_devices = {}
+        self.network_scan_worker = ScanNetworkWorker(subnet)
+        self.network_scan_worker.signals.device_found.connect(self.on_device_discovered)
+        self.network_scan_worker.signals.progress.connect(self.on_scan_progress)
+        self.network_scan_worker.signals.finished.connect(self.on_scan_finished)
+        self.show_scanning(True, "Scan en cours...")
+        self.threadpool.start(self.network_scan_worker)
+        logger.info(f"Scan réseau lancé : {subnet}")
 
-    class ModernScanResultsDialog(QDialog):
-        def __init__(self, parent=None, discovered_devices=None):
-            super().__init__(parent)
-            self.parent = parent
-            self.discovered_devices = discovered_devices
-            self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog)
-            self.setAttribute(Qt.WA_TranslucentBackground)
-            self.setModal(True)
-            self.setMinimumSize(860, 560)
-            
-            # Variables pour le déplacement de la fenêtre
-            self.dragging = False
-            self.drag_position = QPoint()
-            
-            self.setup_ui()
-            self.setup_animations()
-            
-        def setup_ui(self):
-            # Layout principal avec marges pour l'ombre
-            main_layout = QVBoxLayout(self)
-            main_layout.setContentsMargins(20, 20, 20, 20)
-            
-            self.container = QFrame(self)
-            self.container.setObjectName("dialogFrame")
-            
-            # Layout du conteneur
-            container_layout = QVBoxLayout(self.container)
-            container_layout.setContentsMargins(15, 15, 15, 15)
-            
-            # En-tête avec titre et bouton fermer
-            header_layout = QHBoxLayout()
-            
-            title_label = QLabel("Résultats du scan réseau")
-            title_label.setObjectName("dialogTitle")
-            
-            header_layout.addWidget(title_label)
-            header_layout.addStretch()
-            container_layout.addLayout(header_layout)
-            
-            # Information sur le nombre d'appareils
-            info_label = QLabel(f"Appareils découverts : {len(self.discovered_devices)}")
-            info_label.setProperty("role", "hint")
-            container_layout.addWidget(info_label)
-            
-            # Barre de recherche
-            search_input = QLineEdit()
-            search_input.setPlaceholderText("Rechercher par IP ou par nom")
-            container_layout.addWidget(search_input)
-            
-            # Table des résultats
-            self.table = QTableWidget()
-            self.table.setColumnCount(4)
-            self.table.setHorizontalHeaderLabels(["IP", "Nom", "Type", "Action"])
-            
-            # Configuration des colonnes
-            self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
-            self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-            self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
-            self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Fixed)
-            
-            # Ajuster les dimensions des colonnes
-            self.table.setColumnWidth(0, 180)  # Plus large pour l'IP et l'icône de statut
-            self.table.setColumnWidth(2, 180)  # Plus large pour le combobox et son icône
-            self.table.setColumnWidth(3, 150)  # Plus large pour le bouton Ajouter
-            
-            # Configuration des lignes
-            self.table.verticalHeader().setDefaultSectionSize(46)
-            self.table.setAlternatingRowColors(True)
-            self.table.setShowGrid(False)
-            self.table.verticalHeader().hide()
-            self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-            
-            # Remplir la table
-            self.populate_table()
-            
-            container_layout.addWidget(self.table)
-            
-            # Barre de statut et boutons
-            bottom_layout = QHBoxLayout()
-            
-            # Bouton fermer à droite
-            bottom_layout.addStretch()
-            close_all_btn = QPushButton("Fermer")
-            close_all_btn.clicked.connect(self.reject)
-            bottom_layout.addWidget(close_all_btn)
-            
-            container_layout.addLayout(bottom_layout)
-            main_layout.addWidget(self.container)
-            
-            # Connecter la recherche
-            search_input.textChanged.connect(self.filter_table)
-            
-            # Sinon Entrée dans la recherche déclenche le bouton « × »
-            for button in self.container.findChildren(QPushButton):
-                button.setAutoDefault(False)
-            
-        def populate_table(self):
-            self.table.setRowCount(len(self.discovered_devices))
-            for row, (ip, hostname) in enumerate(self.discovered_devices.items()):
-                # IP avec icône de statut
-                ip_widget = QWidget()
-                ip_layout = QHBoxLayout(ip_widget)
-                ip_layout.setContentsMargins(5, 0, 5, 0)
-                ip_layout.setSpacing(5)
-                
-                status_label = QLabel("●")
-                status_label.setProperty("state", "ok")
-                ip_label = QLabel(ip)
-                ip_layout.addWidget(status_label)
-                ip_layout.addWidget(ip_label)
-                ip_layout.addStretch()
-                
-                # Nom d'hôte
-                hostname_item = QTableWidgetItem(hostname)
-                hostname_item.setToolTip(hostname)
-                
-                # Type d'équipement
-                type_combo = QComboBox()
-                type_combo.addItems(["PC", "Routeur", "Switch", "Switch L3", "Firewall", "Default"])
-                for i, device_type in enumerate(["PC", "Routeur", "Switch", "Switch L3", "Firewall", "Default"]):
-                    icon_path = self.parent.get_icon_path(device_type)
-                    type_combo.setItemIcon(i, QIcon(icon_path))
-                
-                # Bouton d'ajout
-                add_btn = QPushButton("Ajouter")
-                add_btn.setProperty("row", row)
-                add_btn.clicked.connect(lambda checked, r=row: self.add_device(r))
-                
-                self.table.setCellWidget(row, 0, ip_widget)
-                self.table.setItem(row, 1, hostname_item)
-                self.table.setCellWidget(row, 2, type_combo)
-                self.table.setCellWidget(row, 3, add_btn)
-        
-        def filter_table(self, text):
-            text = text.lower()
-            for row in range(self.table.rowCount()):
-                ip = self.table.cellWidget(row, 0).layout().itemAt(1).widget().text().lower()
-                hostname = self.table.item(row, 1).text().lower()
-                should_show = text in ip or text in hostname
-                self.table.setRowHidden(row, not should_show)
-        
-        def add_device(self, row):
-            # Récupérer l'IP depuis le widget IP (deuxième label dans le layout)
-            ip_widget = self.table.cellWidget(row, 0)
-            ip_label = ip_widget.layout().itemAt(1).widget()  # Le deuxième widget est le label d'IP
-            ip = ip_label.text()
-            
-            hostname = self.table.item(row, 1).text()
-            device_type = self.table.cellWidget(row, 2).currentText()
-            
-            # Ajouter l'équipement
-            if not self.parent.add_selected_device(ip, hostname, device_type):
-                return
-            
-            # Désactiver le bouton après l'ajout et changer son texte
-            add_btn = self.table.cellWidget(row, 3)
-            add_btn.setEnabled(False)
-            add_btn.setText("Ajouté")
+    def show_scanning(self, scanning, text):
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat(text)
+        self.cancel_scan_button.setVisible(scanning)
+        self.scan_button.setEnabled(not scanning)
 
-        def setup_animations(self):
-            self.opacity_animation = QPropertyAnimation(self, b"windowOpacity")
-            self.opacity_animation.setDuration(150)
-            self.opacity_animation.setStartValue(0)
-            self.opacity_animation.setEndValue(1)
-            self.opacity_animation.setEasingCurve(QEasingCurve.OutCubic)
-        
-        def showEvent(self, event):
-            super().showEvent(event)
-            self.opacity_animation.start()
-        
-        def mousePressEvent(self, event):
-            if event.button() == Qt.LeftButton and event.pos().y() < 40:
-                self.dragging = True
-                self.drag_position = event.globalPos() - self.frameGeometry().topLeft()
-                event.accept()
-        
-        def mouseMoveEvent(self, event):
-            if event.buttons() == Qt.LeftButton and self.dragging:
-                self.move(event.globalPos() - self.drag_position)
-                event.accept()
-        
-        def mouseReleaseEvent(self, event):
-            if event.button() == Qt.LeftButton:
-                self.dragging = False
-                event.accept()
-    
-    def show_scan_results_dialog(self, discovered_devices):
-        """Affiche une fenêtre de dialogue avec les résultats du scan"""
-        try:
-            dialog = self.ModernScanResultsDialog(self, discovered_devices)
-            dialog.finished.connect(lambda: self.on_scan_dialog_closed(dialog))
-            dialog.exec_()
-            
-        except Exception as e:
-            logger.error(f"Erreur affichage résultats scan: {e}")
-
-    def add_selected_device(self, ip, hostname, device_type):
-        """Adds the selected equipment to the map"""
-        try:
-            # Vérifier si l'IP existe déjà
-            for equipment in self.equipment_items.values():
-                if equipment.ip == ip:
-                    logger.debug(f"IP {ip} déjà présente, ignorée")
-                    QMessageBox.warning(self, "Attention", f"L'IP {ip} est déjà présente sur la carte")
-                    return False
-                    
-            if hostname == "Inconnu":
-                hostname = f"Device_{ip}"
-            icon_path = self.get_icon_path(device_type)
-            equipment = EquipmentItem(hostname, ip, icon_path)
-            equipment.connectionClicked.connect(self.on_equipment_connection_clicked)
-            equipment.removed.connect(self.remove_equipment)
-            equipment.statusChanged.connect(self.update_status_text)
-            equipment.doubleClicked.connect(self.show_equipment_details)
-            
-            # Position aléatoire pour éviter les superpositions
-            import random
-            scene_rect = self.scene.sceneRect()
-            x = random.randint(50, int(scene_rect.width() - equipment.width - 50))
-            y = random.randint(50, int(scene_rect.height() - equipment.height - 50))
-            equipment.setPos(x, y)
-            
-            self.scene.addItem(equipment)
-            self.equipment_items[equipment.id] = equipment
-            
-            self.update_status_text()
-            # Lancer un ping immédiat
-            self.ping_equipment(equipment)
-            self.auto_save()
-            logger.info(f"Équipement ajouté: {hostname} ({ip})")
-            return True
-            
-        except Exception as e:
-            logger.error(f"Erreur ajout équipement: {e}")
-            QMessageBox.critical(self, "Erreur", f"Impossible d'ajouter l'équipement: {str(e)}")
-            return False
-
-    def on_device_discovered(self, ip, info):
-        """Callback when a device is discovered"""
-        try:
-            logger.info(f"Appareil découvert: {ip}")
-            self.discovered_devices[ip] = info
-        except Exception as e:
-            logger.error(f"Erreur enregistrement appareil découvert: {e}")
+    def on_device_discovered(self, ip, hostname):
+        logger.info(f"Appareil découvert: {ip}")
+        self.discovered_devices[ip] = hostname
 
     def on_scan_progress(self, current, total):
-        """Callback for scan progress"""
-        try:
-            if total > 0:
-                percentage = int((current / total) * 100)
-                self.progress_bar.setValue(percentage)
-                self.progress_bar.setFormat(f"Scan: {current}/{total} ({percentage}%)")
-        except Exception as e:
-            logger.error(f"Erreur mise à jour progression: {e}")
+        self.progress_bar.setValue(current * 100 // total)
+        self.progress_bar.setFormat(f"Scan: {current}/{total} (%p%)")
 
     def on_scan_finished(self):
-        """Callback for scan completion"""
-        try:
-            self.progress_bar.setValue(0)
-            self.progress_bar.setFormat("Scan terminé")
-            self.cancel_scan_button.setVisible(False)
-            self.scan_button.setEnabled(True)
-            
-            # Afficher la fenêtre de résultats
-            if hasattr(self, 'discovered_devices'):
-                self.show_scan_results_dialog(self.discovered_devices)
-            
-            # Réinitialiser après 3 secondes
-            QTimer.singleShot(3000, lambda: self.progress_bar.setFormat("Prêt"))
-            
-            logger.info(f"Scan terminé. {len(self.discovered_devices)} appareils découverts.")
-            
-        except Exception as e:
-            logger.error(f"Erreur fin de scan: {e}")
+        self.show_scanning(False, "Scan terminé")
+        logger.info(f"Scan terminé. {len(self.discovered_devices)} appareils découverts.")
+        self.show_scan_results(self.discovered_devices)
 
-    def on_scan_dialog_closed(self, dialog):
-        """Callback when the results window is closed"""
-        try:
-            dialog.deleteLater()  # Nettoyer proprement le dialogue
-            logger.debug("Fenêtre de résultats fermée et nettoyée")
-        except Exception as e:
-            logger.error(f"Erreur fermeture fenêtre résultats: {e}")
+    def show_scan_results(self, devices):
+        dialog = ScanResultsDialog(self, devices)
+        dialog.exec_()
+        dialog.deleteLater()
 
     def cancel_network_scan(self):
-        """Annule le scan réseau"""
-        try:
-            if self.network_scan_worker and hasattr(self.network_scan_worker, 'stop'):
-                self.network_scan_worker.stop()
-                # Le worker émet encore après stop() : ne plus rien recevoir de lui
-                signals = self.network_scan_worker.signals
-                for signal in (signals.device_found, signals.progress, signals.finished):
-                    signal.disconnect()
-            
-            self.network_scan_worker = None
-            self.progress_bar.setValue(0)
-            self.progress_bar.setFormat("Scan annulé")
-            self.cancel_scan_button.setVisible(False)
-            self.scan_button.setEnabled(True)
-            
-            QTimer.singleShot(2000, lambda: self.progress_bar.setFormat("Prêt"))
-            logger.info("Scan annulé")
-            
-        except Exception as e:
-            logger.error(f"Erreur annulation scan: {e}")
+        self.network_scan_worker.stop()
+        # Le worker émet encore après stop() : ne plus rien recevoir de lui
+        signals = self.network_scan_worker.signals
+        for signal in (signals.device_found, signals.progress, signals.finished):
+            signal.disconnect()
+        self.show_scanning(False, "Scan annulé")
+        logger.info("Scan annulé")
 
     def auto_save(self):
-        """Sauvegarde automatique"""
         if self.auto_save_path:
             self.save_map(self.auto_save_path)
-    
-    def save_map(self, file_path):
-        """Sauvegarde la carte"""
+
+    def save_map(self, path):
+        data = {
+            "equipment": {eq_id: {
+                "name": equipment.name,
+                "ip": equipment.ip,
+                "icon_path": get_resource_path(f"resources/map/{TYPES[equipment.kind][0]}"),
+                "pos_x": equipment.pos().x(),
+                "pos_y": equipment.pos().y(),
+                "notes": equipment.notes,
+                "custom_color": equipment.custom_color.name() if equipment.custom_color else None,
+            } for eq_id, equipment in self.equipment_items.items()},
+            "connections": {line_id: {"start_item_id": line.start.id, "end_item_id": line.end.id}
+                            for line_id, line in self.connection_lines.items()},
+        }
         try:
-            save_data = {"equipment": {}, "connections": {}}
-            
-            # Sauvegarder les équipements avec leurs positions exactes
-            for eq_id, eq in self.equipment_items.items():
-                pos = eq.pos()
-                save_data["equipment"][eq_id] = {
-                    "name": eq.name,
-                    "ip": eq.ip,
-                    "icon_path": eq.icon_path,
-                    "pos_x": float(pos.x()),      # Conversion explicite en float
-                    "pos_y": float(pos.y()),      # Conversion explicite en float
-                    "notes": eq.notes,
-                    "custom_color": eq.custom_color.name() if eq.custom_color else None
-                }
-            
-            # Sauvegarder les connexions
-            for line_id, line in self.connection_lines.items():
-                save_data["connections"][line_id] = line.get_save_data()
-            
-            os.makedirs(os.path.dirname(file_path), exist_ok=True)
             # Un arrêt pendant l'écriture ne doit pas détruire la carte précédente
-            temp_path = file_path + ".tmp"
-            with open(temp_path, "wb") as f:
-                pickle.dump(save_data, f)
-            os.replace(temp_path, file_path)
-            
-            return True
-            
-        except Exception as e:
+            with open(path + ".tmp", "wb") as f:
+                pickle.dump(data, f)
+            os.replace(path + ".tmp", path)
+        except OSError as e:
             logger.error(f"Erreur sauvegarde: {e}")
-            return False
 
-    def load_map(self, file_path):
-        """Charge une carte sauvegardée depuis un fichier"""
+    def load_map(self, path):
+        """Ajoute les équipements d'une carte enregistrée ; renvoie False si elle est illisible"""
+        kinds = {icon: kind for kind, (icon, _) in TYPES.items()}
         try:
-            if not os.path.exists(file_path):
-                return False
-
-            with open(file_path, "rb") as f:
-                save_data = MapUnpickler(f).load()
-
-            # Nettoyer la scène actuelle
-            for eq in list(self.equipment_items.values()):
-                self.scene.removeItem(eq)
-            for line in list(self.connection_lines.values()):
-                self.scene.removeItem(line)
-
-            self.equipment_items = {}
-            self.connection_lines = {}
-            equipment_lookup = {}
-
-            # Charger les équipements
-            for eq_id, data in save_data["equipment"].items():
-                icon_path = data["icon_path"]
-                if not os.path.exists(icon_path):  # Application déplacée depuis la sauvegarde
-                    icon_path = self.get_icon_path(re.split(r"[\\/]", icon_path)[-1])
-                eq = EquipmentItem(data["name"], data["ip"], icon_path, eq_id=eq_id)
-                eq.setPos(data["pos_x"], data["pos_y"])  # Charger la position
-                eq.notes = data.get("notes", "")
-                if data.get("custom_color"):
-                    eq.custom_color = QColor(data["custom_color"])
-                
-                eq.connectionClicked.connect(self.on_equipment_connection_clicked)
-                eq.removed.connect(self.remove_equipment)
-                eq.statusChanged.connect(self.update_status_text)
-                eq.doubleClicked.connect(self.show_equipment_details)
-                
-                self.scene.addItem(eq)
-                self.equipment_items[eq_id] = eq
-                equipment_lookup[eq_id] = eq
-
-            # Charger les connexions
-            for line_id, data in save_data.get("connections", {}).items():
-                start_id = data["start_item_id"]
-                end_id = data["end_item_id"]
-                if start_id in equipment_lookup and end_id in equipment_lookup:
-                    line = ConnectionLine(equipment_lookup[start_id], equipment_lookup[end_id])
-                    line.id = line_id
-                    self.scene.addItem(line)
-                    self.connection_lines[line_id] = line
-
-            self.update_status_text()
-            self.refresh_status()
-            
-            logger.info(f"Carte chargée: {file_path}")
-            return True
-            
-        except Exception as e:
+            with open(path, "rb") as f:
+                data = MapUnpickler(f).load()
+            for eq_id, saved in data["equipment"].items():
+                kind = kinds.get(re.split(r"[\\/]", saved["icon_path"])[-1], "Default")  # Chemin d'une autre machine possible
+                equipment = self.place_equipment(saved["name"], saved["ip"], kind, saved["pos_x"], saved["pos_y"], eq_id)
+                equipment.notes = saved.get("notes", "")
+                if saved.get("custom_color"):
+                    equipment.custom_color = QColor(saved["custom_color"])
+            for line_id, saved in data.get("connections", {}).items():
+                start, end = (self.equipment_items.get(saved[key]) for key in ("start_item_id", "end_item_id"))
+                if start and end:
+                    self.add_line(start, end, line_id)
+        except Exception as e:  # Un fichier abîmé peut lever n'importe quoi
             logger.error(f"Erreur chargement: {e}")
             return False
+        self.update_status_text()
+        self.refresh_status()
+        logger.info(f"Carte chargée: {path}")
+        return True
 
     def keyPressEvent(self, event):
-        """Gestion des raccourcis clavier avec boîte de dialogue compatible"""
-        try:
-            if event.key() == Qt.Key_Delete:
-                selected_items = [item for item in self.scene.selectedItems() 
-                                if isinstance(item, EquipmentItem)]
-                
-                if selected_items:
-                    # Utiliser une approche simple sans arguments optionnels
-                    message_box = QMessageBox()
-                    message_box.setWindowTitle("Supprimer")
-                    message_box.setText(f"Supprimer {len(selected_items)} équipement(s) ?")
-                    message_box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-                    message_box.setDefaultButton(QMessageBox.No)
-                    message_box.setIcon(QMessageBox.Question)
-                    
-                    reply = message_box.exec_()
-                    
-                    if reply == QMessageBox.Yes:
-                        for item in selected_items:
-                            self.remove_equipment(item)
-            
-            elif event.key() == Qt.Key_F5:
-                self.refresh_status()
-                self.progress_bar.setFormat("Actualisation...")
-                QTimer.singleShot(2000, lambda: self.progress_bar.setFormat("Prêt"))
-            
-            super().keyPressEvent(event)
-            
-        except Exception as e:
-            logger.error(f"Erreur gestion touches: {e}")
+        if event.key() == Qt.Key_F5:
+            self.refresh_status()
+        elif event.key() == Qt.Key_Delete:
+            selected = [item for item in self.scene.selectedItems() if isinstance(item, EquipmentItem)]
+            if selected and QMessageBox.question(self, "Supprimer", f"Supprimer {len(selected)} équipement(s) ?",
+                                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                for item in selected:
+                    self.remove_equipment(item)
+        super().keyPressEvent(event)
