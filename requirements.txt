@@ -7,3 +7,4 @@ cryptography
 pyarmor
 pyinstaller
 netifaces
+keyring

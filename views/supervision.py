@@ -27,6 +27,7 @@ from PyQt5.QtWidgets import QGraphicsItem
 ##############################################
 # Import des workers optimisés
 ##############################################
+from utils.file_utils import get_data_path
 from worker.supervision_worker import PingWorker, ScanNetworkWorker
 
 ##############################################
@@ -510,9 +511,9 @@ class EquipmentItem(QGraphicsObject):
             status_text = "En ligne" if self.reachable else "Hors ligne"
             status_label = QLabel(status_text)
             
-            info_layout.addRow("Nom:", name_edit)
-            info_layout.addRow("IP:", ip_edit)
-            info_layout.addRow("Statut:", status_label)
+            info_layout.addRow("Nom :", name_edit)
+            info_layout.addRow("IP :", ip_edit)
+            info_layout.addRow("Statut :", status_label)
             
             layout.addWidget(info_group)
             
@@ -590,20 +591,7 @@ class SupervisionWidget(QWidget):
         """Configuration de la sauvegarde automatique"""
         self.auto_save_path = None  # Reste vide si le dossier de données est inaccessible
         try:
-            # Obtenir le chemin du dossier de données de l'application
-            if getattr(sys, 'frozen', False):
-                # Si on est dans un exe (PyInstaller)
-                application_path = os.path.dirname(sys.executable)
-            else:
-                # Si on est en développement
-                application_path = os.path.dirname(os.path.dirname(__file__))
-            
-            # Créer le dossier data s'il n'existe pas
-            data_dir = os.path.join(application_path, "data")
-            os.makedirs(data_dir, exist_ok=True)
-            
-            # Définir le chemin de sauvegarde
-            self.auto_save_path = os.path.join(data_dir, "autosave.netmap")
+            self.auto_save_path = get_data_path("autosave.netmap")
             
             # Charger la sauvegarde existante
             if os.path.exists(self.auto_save_path):

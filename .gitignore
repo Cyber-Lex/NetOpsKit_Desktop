@@ -5,3 +5,4 @@ dist/
 logs/
 *.netmap
 .DS_Store
+data/scheduled_tasks.json*

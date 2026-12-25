@@ -1,12 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 
+from PyInstaller.utils.hooks import copy_metadata
+
 a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('resources', 'resources')],
-    hiddenimports=['winreg', 'cryptography', 'hashlib', 'hmac', 'base64'],
+    datas=[('resources', 'resources')] + copy_metadata('keyring'),
+    hiddenimports=['winreg', 'cryptography', 'hashlib', 'hmac', 'base64', 'keyring.backends.Windows', 'keyring.backends.macOS'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

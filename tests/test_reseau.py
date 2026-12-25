@@ -276,6 +276,38 @@ class PlanificationTest(unittest.TestCase):
         self.assertEqual(worker.call_count, 1)
         self.assertIsNone(manager.get_task("future").last_run)
 
+    def test_taches_conservees_mot_de_passe_au_coffre(self):
+        vault = {}
+        keyring = mock.Mock(set_password=lambda s, u, p: vault.update({u: p}), get_password=lambda s, u: vault.get(u),
+                            delete_password=lambda s, u: vault.pop(u))
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(generateur, "keyring", keyring):
+            path = os.path.join(folder, "taches.json")
+            manager = generateur.ScheduleManager(None, print, path)
+            for name in ("a", "b"):
+                manager.add_task(generateur.ScheduledTask(name, "backup", ["10.0.0.1"], "daily", 1, "d", "u", "s3cret", True, None, "2999-01-01 00:00:00"))
+            with open(path, encoding="utf-8") as f:
+                self.assertNotIn("s3cret", f.read())
+            manager.remove_task("b")
+            self.assertEqual(vault, {"a": "s3cret"})
+            task, = generateur.ScheduleManager(None, print, path).get_all_tasks()
+            self.assertEqual((task.password, task.enabled, task.device_ips), ("s3cret", True, ["10.0.0.1"]))
+            vault.clear()  # Coffre vidé : ne pas se connecter sans mot de passe
+            logs = []
+            task, = generateur.ScheduleManager(None, logs.append, path).get_all_tasks()
+            self.assertFalse(task.enabled)
+            self.assertEqual(len(logs), 1)
+
+    def test_fichier_illisible_conserve(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "taches.json")
+            with open(path, "w") as f:
+                f.write("{abîmé")
+            manager = generateur.ScheduleManager(None, lambda message: None, path)
+            manager.save()
+            self.assertEqual(manager.get_all_tasks(), [])
+            with open(path + ".illisible") as f:
+                self.assertEqual(f.read(), "{abîmé")
+
 
 class SyslogTest(unittest.TestCase):
     def test_message_multiligne(self):

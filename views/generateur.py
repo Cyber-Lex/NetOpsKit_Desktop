@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import time
@@ -8,14 +9,19 @@ from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QTabWidget, QFormLayout, QLineEdit, QPushButton,
     QMessageBox, QFileDialog, QLabel, QHBoxLayout, QCheckBox, QProgressBar,
     QComboBox, QFrame, QTextEdit, QTableWidget, QTableWidgetItem,
-    QHeaderView, QDialog, QDialogButtonBox
+    QHeaderView, QDialog, QDialogButtonBox, QGroupBox
 )
 from PyQt5.QtCore import Qt, QThreadPool, QRunnable, pyqtSignal, QObject
 from PyQt5.QtGui import QColor
 
+import keyring
 import paramiko
 from ui.modern_dialogs import ModernMessageBox
 from utils.theme_utils import set_state
+
+KEYRING_SERVICE = "NetOpsKit"
+
+FORM_WIDTH = 780  # Au-delà, les champs s'éloignent trop de leur libellé
 
 #########################
 # INVENTAIRE MINIMAL
@@ -59,6 +65,7 @@ class ScheduledTask:
         self.next_run = next_run
 
     def to_dict(self):
+        """Tout sauf le mot de passe, confié au coffre-fort du système"""
         return {
             "task_id": self.task_id,
             "task_type": self.task_type,
@@ -67,7 +74,6 @@ class ScheduledTask:
             "interval": self.interval,
             "local_folder": self.local_folder,
             "username": self.username,
-            "password": self.password,
             "enabled": self.enabled,
             "last_run": self.last_run,
             "next_run": self.next_run
@@ -83,7 +89,6 @@ class ScheduledTask:
             interval=data.get("interval", 0),
             local_folder=data.get("local_folder", ""),
             username=data.get("username", ""),
-            password=data.get("password", ""),
             enabled=data.get("enabled", True),
             last_run=data.get("last_run"),
             next_run=data.get("next_run")
@@ -91,9 +96,10 @@ class ScheduledTask:
 
 class ScheduleManager:
     """Gestionnaire des tâches planifiées"""
-    def __init__(self, inventory, on_log, file_path: str = "scheduled_tasks.json"):
+    def __init__(self, inventory, on_log, file_path=None):
         self.on_log = on_log
-        self.file_path = file_path
+        self.file_path = file_path  # Sans fichier, les tâches ne durent que le temps de la session
+        self.lock = threading.Lock()
         self.tasks = {}
         self.inventory = inventory
         self.scheduler_thread = None
@@ -103,11 +109,21 @@ class ScheduleManager:
     def add_task(self, task: ScheduledTask):
         self.tasks[task.task_id] = task
         self.save()
+        if self.file_path:
+            try:
+                keyring.set_password(KEYRING_SERVICE, task.task_id, task.password)
+            except Exception as e:  # Chaque système a ses propres erreurs
+                self.on_log(f"[{task.task_id}] Mot de passe non conservé après la fermeture : {e}")
     
     def remove_task(self, task_id: str):
         if task_id in self.tasks:
             del self.tasks[task_id]
             self.save()
+            if self.file_path:
+                try:
+                    keyring.delete_password(KEYRING_SERVICE, task_id)
+                except Exception:
+                    pass  # Jamais enregistré, ou déjà retiré à la main
     
     def get_task(self, task_id: str):
         return self.tasks.get(task_id)
@@ -142,12 +158,42 @@ class ScheduleManager:
             self.save()
     
     def load(self):
-        # Pour simplifier, on démarre avec aucune tâche
-        self.tasks = {}
+        """Recharge les tâches ; sans son mot de passe, une tâche est désactivée"""
+        if not self.file_path or not os.path.exists(self.file_path):
+            return
+        try:
+            with open(self.file_path, encoding="utf-8") as f:
+                tasks = [ScheduledTask.from_dict(data) for data in json.load(f)]
+            for task in tasks:
+                parse_run_date(task.next_run)
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            self.on_log(f"Tâches planifiées illisibles, fichier gardé sous le nom {self.file_path}.illisible : {e}")
+            try:
+                os.replace(self.file_path, self.file_path + ".illisible")
+            except OSError:
+                self.file_path = None  # Ne pas l'écraser à la prochaine sauvegarde
+            return
+        for task in tasks:
+            try:
+                task.password = keyring.get_password(KEYRING_SERVICE, task.task_id) or ""
+            except Exception:
+                task.password = ""
+            if not task.password and task.enabled:
+                task.enabled = False
+                self.on_log(f"[{task.task_id}] Tâche désactivée : mot de passe introuvable, modifiez la tâche pour le ressaisir")
+            self.tasks[task.task_id] = task
     
     def save(self):
-        # Pour cet exemple, la sauvegarde en fichier n'est pas implémentée
-        pass
+        if not self.file_path:
+            return
+        # Appelée par l'interface et par le planificateur
+        with self.lock:
+            try:
+                with open(self.file_path + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump([task.to_dict() for task in self.get_all_tasks()], f, ensure_ascii=False, indent=2)
+                os.replace(self.file_path + ".tmp", self.file_path)
+            except OSError as e:
+                self.on_log(f"Tâches planifiées non enregistrées : {e}")
     
     def start_scheduler(self):
         self.running = True
@@ -452,7 +498,9 @@ class BackupWorker(QRunnable):
 #########################
 
 class GenerateurConfigWidget(QWidget):
-    def __init__(self, parent=None):
+    scheduler_log = pyqtSignal(str)  # Émis depuis le thread du planificateur
+
+    def __init__(self, parent=None, tasks_file=None):
         super().__init__(parent)
         self.threadpool = QThreadPool()
         self.threadpool.setMaxThreadCount(5)  # Limiter pour éviter la surcharge
@@ -462,9 +510,11 @@ class GenerateurConfigWidget(QWidget):
         
         # Création de l'inventaire minimal et du gestionnaire de planification
         self.device_inventory = DeviceInventory()
-        self.schedule_manager = ScheduleManager(self.device_inventory, self.update_log)
-        self.schedule_manager.start_scheduler()
+        # En file d'attente : le chargement écrit dans un journal qui n'existe pas encore
+        self.scheduler_log.connect(self.update_log, Qt.QueuedConnection)
+        self.schedule_manager = ScheduleManager(self.device_inventory, self.scheduler_log.emit, tasks_file)
         self.initUI()
+        self.schedule_manager.start_scheduler()
 
     def initUI(self):
         main_layout = QVBoxLayout(self)
@@ -481,7 +531,9 @@ class GenerateurConfigWidget(QWidget):
     def initResetTab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        form = QFormLayout()
+        tab.setMaximumWidth(FORM_WIDTH)
+        group = QGroupBox("Équipements à réinitialiser")
+        form = QFormLayout(group)
         self.reset_ip_edit = QLineEdit()
         self.reset_ip_edit.setPlaceholderText("ex: 192.168.1.1, 10.1.1.1")
         form.addRow("Adresses IP (virgule séparée) :", self.reset_ip_edit)
@@ -496,15 +548,15 @@ class GenerateurConfigWidget(QWidget):
         form.addRow("Type d'équipement :", self.device_type_combo)
         self.reset_confirm_checkbox = QCheckBox("Confirmer la réinitialisation (action irréversible)")
         form.addRow("Confirmation :", self.reset_confirm_checkbox)
-        layout.addLayout(form)
+        layout.addWidget(group)
         self.reset_execute_btn = QPushButton("Exécuter la réinitialisation via SSH")
         self.reset_execute_btn.setObjectName("resetExecuteButton")
         self.reset_execute_btn.clicked.connect(self.reset_config_ssh)
-        layout.addStretch()
         layout.addWidget(self.reset_execute_btn, 0, Qt.AlignLeft)
         self.reset_progress_bar = QProgressBar()
         self.reset_progress_bar.setValue(0)
         layout.addWidget(self.reset_progress_bar)
+        layout.addStretch()
         return tab
 
     def reset_config_ssh(self):
@@ -568,7 +620,7 @@ class GenerateurConfigWidget(QWidget):
                 }
             
             reset_tab_layout = self.tabs.widget(0).layout()
-            reset_tab_layout.addWidget(self.stormshield_progress_frame)
+            reset_tab_layout.insertWidget(reset_tab_layout.count() - 1, self.stormshield_progress_frame)
         
         self.tabs.setCurrentIndex(self.tabs.count() - 1)
         self.log_text.clear()
@@ -616,7 +668,9 @@ class GenerateurConfigWidget(QWidget):
     def initBackupTab(self):
         tab = QWidget()
         main_layout = QVBoxLayout(tab)
-        form = QFormLayout()
+        tab.setMaximumWidth(FORM_WIDTH)
+        group = QGroupBox("Équipements à sauvegarder")
+        form = QFormLayout(group)
         self.backup_ip_edit = QLineEdit()
         self.backup_ip_edit.setPlaceholderText("ex: 192.168.1.1, 10.1.1.1")
         form.addRow("Adresses IP (virgule séparée) :", self.backup_ip_edit)
@@ -634,35 +688,25 @@ class GenerateurConfigWidget(QWidget):
         self.browse_btn.clicked.connect(self.browse_backup_folder)
         backup_folder_layout.addWidget(self.browse_btn)
         form.addRow("Répertoire local :", backup_folder_layout)
-        main_layout.addLayout(form)
-        scp_layout = QHBoxLayout()
-        scp_label = QLabel("Attention : SCP doit être activé")
-        scp_label.setProperty("role", "hint")
-        scp_layout.addWidget(scp_label)
-        scp_layout.addStretch()
-        main_layout.addStretch()
-        main_layout.addLayout(scp_layout)
-        scp_button_layout = QHBoxLayout()
-        self.enable_scp_btn = QPushButton("Générer configuration SCP")
-        self.enable_scp_btn.setObjectName("generateSCPButton")
-        self.enable_scp_btn.clicked.connect(self.generate_scp_activation_config)
-        scp_button_layout.addWidget(self.enable_scp_btn)
-        scp_button_layout.addStretch()
-        main_layout.addLayout(scp_button_layout)
-        separator = QFrame()
-        separator.setFrameShape(QFrame.HLine)
-        separator.setFrameShadow(QFrame.Sunken)
-        main_layout.addWidget(separator)
+        main_layout.addWidget(group)
         exec_layout = QHBoxLayout()
         self.execute_backup_btn = QPushButton("Exécuter la sauvegarde via SCP")
         self.execute_backup_btn.setObjectName("executeBackupButton")
         self.execute_backup_btn.clicked.connect(self.backup_config_scp)
         exec_layout.addWidget(self.execute_backup_btn)
+        self.enable_scp_btn = QPushButton("Générer configuration SCP")
+        self.enable_scp_btn.setObjectName("generateSCPButton")
+        self.enable_scp_btn.clicked.connect(self.generate_scp_activation_config)
+        exec_layout.addWidget(self.enable_scp_btn)
         exec_layout.addStretch()
         main_layout.addLayout(exec_layout)
+        scp_label = QLabel("Attention : SCP doit être activé")
+        scp_label.setProperty("role", "hint")
+        main_layout.addWidget(scp_label)
         self.backup_progress_bar = QProgressBar()
         self.backup_progress_bar.setValue(0)
         main_layout.addWidget(self.backup_progress_bar)
+        main_layout.addStretch()
         return tab
 
     def browse_backup_folder(self):
@@ -826,20 +870,20 @@ aaa authentication attempts login 3
         
         task_id_edit = QLineEdit()
         task_id_edit.setText(f"Task_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
-        form.addRow("ID de la tâche:", task_id_edit)
+        form.addRow("ID de la tâche :", task_id_edit)
         
         # Suppression du sélecteur de type de tâche (toujours "sauvegarde")
         
         devices_edit = QLineEdit()
         devices_edit.setPlaceholderText("ex: 192.168.1.1, 10.0.0.1")
-        form.addRow("Équipements:", devices_edit)
+        form.addRow("Équipements :", devices_edit)
         
         username_edit = QLineEdit()
-        form.addRow("Utilisateur:", username_edit)
+        form.addRow("Utilisateur :", username_edit)
         
         password_edit = QLineEdit()
         password_edit.setEchoMode(QLineEdit.Password)
-        form.addRow("Mot de passe:", password_edit)
+        form.addRow("Mot de passe :", password_edit)
         
         folder_layout = QHBoxLayout()
         folder_edit = QLineEdit()
@@ -847,7 +891,7 @@ aaa authentication attempts login 3
         browse_folder_btn = QPushButton("Parcourir...")
         browse_folder_btn.clicked.connect(lambda: self.browse_folder_for_task(folder_edit))
         folder_layout.addWidget(browse_folder_btn)
-        form.addRow("Dossier sauvegarde:", folder_layout)
+        form.addRow("Dossier sauvegarde :", folder_layout)
         
         schedule_type_combo = QComboBox()
         schedule_type_combo.addItem("Toutes les X minutes", "minutes")
@@ -855,15 +899,15 @@ aaa authentication attempts login 3
         schedule_type_combo.addItem("Tous les X jours", "daily")
         schedule_type_combo.addItem("Toutes les X semaines", "weekly")
         schedule_type_combo.addItem("Tous les X mois", "monthly")
-        form.addRow("Fréquence:", schedule_type_combo)
+        form.addRow("Fréquence :", schedule_type_combo)
         
         interval_spinbox = QLineEdit()
         interval_spinbox.setText("1")
-        form.addRow("Intervalle:", interval_spinbox)
+        form.addRow("Intervalle :", interval_spinbox)
         
         first_run_edit = QLineEdit()
         first_run_edit.setText(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-        form.addRow("Première exécution:", first_run_edit)
+        form.addRow("Première exécution :", first_run_edit)
         
         enable_checkbox = QCheckBox("Activer la tâche immédiatement")
         enable_checkbox.setChecked(True)
@@ -933,22 +977,22 @@ aaa authentication attempts login 3
         task_id_edit = QLineEdit()
         task_id_edit.setText(task.task_id)
         task_id_edit.setReadOnly(True)
-        form.addRow("ID de la tâche:", task_id_edit)
+        form.addRow("ID de la tâche :", task_id_edit)
         
         # Suppression du sélecteur de type de tâche (toujours "sauvegarde")
         
         devices_edit = QLineEdit()
         devices_edit.setText(", ".join(task.device_ips))
-        form.addRow("Équipements:", devices_edit)
+        form.addRow("Équipements :", devices_edit)
         
         username_edit = QLineEdit()
         username_edit.setText(task.username)
-        form.addRow("Utilisateur:", username_edit)
+        form.addRow("Utilisateur :", username_edit)
         
         password_edit = QLineEdit()
         password_edit.setText(task.password)
         password_edit.setEchoMode(QLineEdit.Password)
-        form.addRow("Mot de passe:", password_edit)
+        form.addRow("Mot de passe :", password_edit)
         
         folder_layout = QHBoxLayout()
         folder_edit = QLineEdit()
@@ -957,7 +1001,7 @@ aaa authentication attempts login 3
         browse_folder_btn = QPushButton("Parcourir...")
         browse_folder_btn.clicked.connect(lambda: self.browse_folder_for_task(folder_edit))
         folder_layout.addWidget(browse_folder_btn)
-        form.addRow("Dossier sauvegarde:", folder_layout)
+        form.addRow("Dossier sauvegarde :", folder_layout)
         
         schedule_type_combo = QComboBox()
         schedule_type_combo.addItem("Toutes les X minutes", "minutes")
@@ -967,15 +1011,15 @@ aaa authentication attempts login 3
         schedule_type_combo.addItem("Tous les X mois", "monthly")
         stype_index = {"minutes":0, "hourly":1, "daily":2, "weekly":3, "monthly":4}.get(task.schedule_type, 0)
         schedule_type_combo.setCurrentIndex(stype_index)
-        form.addRow("Fréquence:", schedule_type_combo)
+        form.addRow("Fréquence :", schedule_type_combo)
         
         interval_edit = QLineEdit()
         interval_edit.setText(str(task.interval))
-        form.addRow("Intervalle:", interval_edit)
+        form.addRow("Intervalle :", interval_edit)
         
         next_run_edit = QLineEdit()
         next_run_edit.setText(task.next_run if task.next_run else "")
-        form.addRow("Prochaine exécution:", next_run_edit)
+        form.addRow("Prochaine exécution :", next_run_edit)
         
         enable_checkbox = QCheckBox("Activer la tâche")
         enable_checkbox.setChecked(task.enabled)
@@ -994,10 +1038,18 @@ aaa authentication attempts login 3
             except ValueError:
                 ModernMessageBox.warning(self, "Erreur", "Date attendue sous la forme 2026-01-31 22:00:00.")
                 return
-            task.device_ips = [ip.strip() for ip in devices_edit.text().split(",") if ip.strip()]
+            device_ips = [ip.strip() for ip in devices_edit.text().split(",") if ip.strip()]
+            local_folder = folder_edit.text().strip()
+            if not device_ips:
+                ModernMessageBox.warning(self, "Erreur", "Au moins une IP est requise.")
+                return
+            if not local_folder:
+                ModernMessageBox.warning(self, "Erreur", "Un dossier est requis pour la sauvegarde.")
+                return
+            task.device_ips = device_ips
             task.username = username_edit.text().strip()
             task.password = password_edit.text().strip()
-            task.local_folder = folder_edit.text().strip()
+            task.local_folder = local_folder
             task.schedule_type = schedule_type_combo.currentData()
             
             try:
@@ -1008,14 +1060,6 @@ aaa authentication attempts login 3
             task.enabled = enable_checkbox.isChecked()
             task.next_run = next_run
             
-            if not task.device_ips:
-                ModernMessageBox.warning(self, "Erreur", "Au moins une IP est requise.")
-                return
-                
-            if not task.local_folder:
-                ModernMessageBox.warning(self, "Erreur", "Un dossier est requis pour la sauvegarde.")
-                return
-                
             self.schedule_manager.add_task(task)
             self.refresh_scheduled_tasks()
             ModernMessageBox.information(self, "Succès", f"Tâche {task.task_id} modifiée.")
@@ -1074,6 +1118,8 @@ aaa authentication attempts login 3
         self.log_text = QTextEdit()
         self.log_text.setReadOnly(True)
         self.log_text.setLineWrapMode(QTextEdit.NoWrap)
+        self.log_text.setObjectName("logArea")
+        self.log_text.setPlaceholderText("Le détail des réinitialisations et des sauvegardes s'affichera ici.")
         layout.addWidget(self.log_text)
         btn_layout = QHBoxLayout()
         self.clear_log_btn = QPushButton("Effacer les journaux")
@@ -1082,6 +1128,7 @@ aaa authentication attempts login 3
         self.save_log_btn = QPushButton("Enregistrer les journaux")
         self.save_log_btn.clicked.connect(self.save_logs)
         btn_layout.addWidget(self.save_log_btn)
+        btn_layout.addStretch()
         layout.addLayout(btn_layout)
         return tab
 

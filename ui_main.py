@@ -3,7 +3,7 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QIcon
-from utils.file_utils import get_resource_path
+from utils.file_utils import get_data_path, get_resource_path
 
 # Import des widgets personnalisés
 from views.home_page import HomePage
@@ -36,7 +36,7 @@ class ConfigGeneratorWindow(QMainWindow):
         self.baseTab = BaseConfigWidget()
         self.switchTab = SwitchConfigWidget()
         self.cmeTab = CMEConfigWidget()
-        self.generateurTab = GenerateurConfigWidget()
+        self.generateurTab = GenerateurConfigWidget(tasks_file=get_data_path("scheduled_tasks.json"))
         self.supervisionTab = SupervisionWidget()
         self.tftpTab = TFTPServerWidget()
         self.maj = UpdateTab()

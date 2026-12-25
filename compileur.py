@@ -46,6 +46,8 @@ def compile_executable(encryption_key, input_file):
             '--hidden-import=hashlib',
             '--hidden-import=hmac',
             '--hidden-import=base64',
+            '--hidden-import=keyring.backends.Windows',
+            '--copy-metadata=keyring',  # Sans elles, keyring ne trouve pas le coffre-fort
             '--icon=resources/logo/Icon_netopskit.ico',
             '--clean',
             input_file
