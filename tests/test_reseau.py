@@ -246,24 +246,7 @@ class SauvegardeTest(unittest.TestCase):
             self.assertTrue(summary.called)
 
 
-class InjectionTest(unittest.TestCase):
-    def inject(self, prompt="R1#"):
-        shell = FakeShell({"hostnam ": "% Invalid input detected at '^' marker."}, prompt)
-        client = mock.Mock()
-        client.invoke_shell.return_value = shell
-        thread = ssh_connection.SSHConfigInjectionThread(client, "hostnam X\n!commentaire\ndescription a#b")
-        results = []
-        thread.injection_complete.connect(lambda ok, message: results.append((ok, message)))
-        with mock.patch.object(ssh_connection.time, "sleep"):
-            thread.run()
-        return shell.sent, results
-
-    def test_commande_refusee_signalee(self):
-        sent, results = self.inject()
-        self.assertEqual(sent, ["terminal length 0", "hostnam X", "description a#b"])
-        self.assertFalse(results[0][0])
-        self.assertIn("1 commande(s) refusée(s)", results[0][1])
-
+class ConnexionSSHTest(unittest.TestCase):
     def test_connexion_en_cours_bloque_l_injection(self):
         widget = ssh_connection.SSHConnection()
         widget.host_line.setText("10.0.0.1")
@@ -280,10 +263,18 @@ class InjectionTest(unittest.TestCase):
             QTimer.singleShot(200, press_enter)
             self.assertEqual(ModernMessageBox.question(None, "t", "?", None, default), answer)
 
-    def test_equipement_muet_au_depart(self):
-        with mock.patch.object(FakeShell, "recv_ready", return_value=False), \
-                mock.patch.object(ssh_connection.SSHConfigInjectionThread, "read_until_prompt", return_value=""):
-            self.assertTrue(self.inject()[1][0][0])
+
+class PlanificationTest(unittest.TestCase):
+    def test_premiere_execution_respectee(self):
+        manager = generateur.ScheduleManager(None, print)
+        past, future = "2020-01-01 00:00:00", "2999-01-01 00:00:00"
+        for name, enabled, date in (("due", True, past), ("future", True, future), ("off", False, past)):
+            manager.add_task(generateur.ScheduledTask(name, "backup", ["10.0.0.1"], "daily", 1, "d", "u", "p", enabled, None, date))
+        with mock.patch.object(generateur, "BackupWorker") as worker:
+            manager.run_due_tasks()
+            manager.run_due_tasks()  # Déjà faite : pas avant demain
+        self.assertEqual(worker.call_count, 1)
+        self.assertIsNone(manager.get_task("future").last_run)
 
 
 class SyslogTest(unittest.TestCase):

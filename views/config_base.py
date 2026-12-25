@@ -191,7 +191,7 @@ class BaseConfigWidget(QWidget):
             "username": self.username_line.text(),
             "user_secret": self.user_secret_line.text(),
             "rsa_label": self.rsa_label_line.text(),
-            "rsa_size": "1024",  # Valeur fixe à 1024
+            "rsa_size": "2048",
             "ssh_version": self.ssh_version_combo.currentText(),
             "disable_cdp": self.disable_cdp.isChecked(),
             "disable_http": self.disable_http.isChecked(),

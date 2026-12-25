@@ -2,7 +2,6 @@ import os
 import re
 import time
 import threading
-import schedule
 from datetime import datetime, timedelta
 
 from PyQt5.QtWidgets import (
@@ -39,6 +38,10 @@ class DeviceInventory:
 #########################
 # TÂCHES PLANIFIÉES
 #########################
+
+def parse_run_date(text):
+    """Date saisie ou enregistrée ; lève ValueError si elle est invalide"""
+    return datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
 
 class ScheduledTask:
     """Représente une tâche planifiée"""
@@ -100,13 +103,11 @@ class ScheduleManager:
     def add_task(self, task: ScheduledTask):
         self.tasks[task.task_id] = task
         self.save()
-        self._update_schedule()
     
     def remove_task(self, task_id: str):
         if task_id in self.tasks:
             del self.tasks[task_id]
             self.save()
-            self._update_schedule()
     
     def get_task(self, task_id: str):
         return self.tasks.get(task_id)
@@ -118,7 +119,6 @@ class ScheduleManager:
         if task_id in self.tasks:
             self.tasks[task_id].enabled = enabled
             self.save()
-            self._update_schedule()
     
     def update_task_last_run(self, task_id: str):
         if task_id in self.tasks:
@@ -150,53 +150,24 @@ class ScheduleManager:
         pass
     
     def start_scheduler(self):
-        if self.scheduler_thread and self.running:
-            return
         self.running = True
-        self._update_schedule()
         def run_scheduler():
             while self.running:
-                schedule.run_pending()
+                self.run_due_tasks()
                 time.sleep(1)
-        self.scheduler_thread = threading.Thread(target=run_scheduler)
-        self.scheduler_thread.daemon = True
+        self.scheduler_thread = threading.Thread(target=run_scheduler, daemon=True)
         self.scheduler_thread.start()
     
-    def stop_scheduler(self):
-        self.running = False
-        if self.scheduler_thread:
-            self.scheduler_thread.join(timeout=5)
-        schedule.clear()
-    
-    def _update_schedule(self):
-        schedule.clear()
-        for tid, task in self.tasks.items():
-            if not task.enabled:
-                continue
-            def execute_task(task_id=tid):
-                task_obj = self.get_task(task_id)
-                if not task_obj:
-                    return
-                self.update_task_last_run(task_id)
-                if task_obj.task_type == "backup":
-                    for ip in task_obj.device_ips:
-                        worker = BackupWorker(ip, task_obj.username, task_obj.password, task_obj.local_folder)
-                        worker.signals.update_log.connect(self.on_log)
-                        worker.run()  # Synchrone : on est déjà dans le thread du planificateur
-                elif task_obj.task_type == "check":
-                    worker = HealthCheckWorker(task_obj.device_ips[0], task_obj.username, task_obj.password)
-                    worker.run()
-            stype = task.schedule_type
-            if stype == "minutes":
-                schedule.every(task.interval).minutes.do(execute_task)
-            elif stype == "hourly":
-                schedule.every(task.interval).hours.do(execute_task)
-            elif stype == "daily":
-                schedule.every(task.interval).days.do(execute_task)
-            elif stype == "weekly":
-                schedule.every(task.interval).weeks.do(execute_task)
-            elif stype == "monthly":
-                schedule.every(30 * task.interval).days.do(execute_task)
+    def run_due_tasks(self):
+        """Exécute les tâches actives dont la date prévue est passée"""
+        now = datetime.now()
+        for task in self.get_all_tasks():
+            if task.enabled and parse_run_date(task.next_run) <= now:
+                self.update_task_last_run(task.task_id)
+                for ip in task.device_ips:
+                    worker = BackupWorker(ip, task.username, task.password, task.local_folder)
+                    worker.signals.update_log.connect(self.on_log)
+                    worker.run()  # Synchrone : on est déjà dans le thread du planificateur
 
 #########################
 # WORKER CLASSES
@@ -476,32 +447,6 @@ class BackupWorker(QRunnable):
             self.signals.update_log.emit(error_msg)
             self.signals.finished.emit(f"Erreur pour {self.remote_ip} : {e}")
 
-# ----- HEALTH CHECK WORKER -----
-class HealthCheckWorkerSignals(QObject):
-    finished = pyqtSignal(str, str, bool)  # ip, message, success
-    progress = pyqtSignal(str)
-
-class HealthCheckWorker(QRunnable):
-    def __init__(self, remote_ip, username, password):
-        super().__init__()
-        self.remote_ip = remote_ip
-        self.username = username
-        self.password = password
-        self.signals = HealthCheckWorkerSignals()
-    def run(self):
-        try:
-            self.signals.progress.emit(f"Connexion à {self.remote_ip}...")
-            ssh = paramiko.SSHClient()
-            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            ssh.connect(self.remote_ip, username=self.username, password=self.password, timeout=10)
-            ssh.close()
-            success = True
-            message = "Équipement fonctionnel"
-        except Exception as e:
-            success = False
-            message = f"Erreur : {e}"
-        self.signals.finished.emit(self.remote_ip, message, success)
-
 #########################
 # INTERFACE PRINCIPALE
 #########################
@@ -529,6 +474,7 @@ class GenerateurConfigWidget(QWidget):
         self.tabs.addTab(self.initBackupTab(), "Sauvegarde")
         self.tabs.addTab(self.initPlannificationsTab(), "Planifications")
         self.tabs.addTab(self.initLogTab(), "Journaux")
+        self.tabs.currentChanged.connect(self.refresh_scheduled_tasks)  # Dates mises à jour par le planificateur
         main_layout.addWidget(self.tabs)
 
     # ----- Onglet Réinitialisation -----
@@ -945,6 +891,11 @@ aaa authentication attempts login 3
                 
             enabled = enable_checkbox.isChecked()
             next_run = first_run_edit.text().strip()
+            try:
+                parse_run_date(next_run)
+            except ValueError:
+                ModernMessageBox.warning(self, "Erreur", "Date attendue sous la forme 2026-01-31 22:00:00.")
+                return
             
             if not task_id or not device_ips:
                 ModernMessageBox.warning(self, "Erreur", "ID et au moins une IP sont requis.")
@@ -1037,6 +988,12 @@ aaa authentication attempts login 3
         layout.addWidget(button_box)
         
         if dialog.exec_() == QDialog.Accepted:
+            next_run = next_run_edit.text().strip()
+            try:
+                parse_run_date(next_run)
+            except ValueError:
+                ModernMessageBox.warning(self, "Erreur", "Date attendue sous la forme 2026-01-31 22:00:00.")
+                return
             task.device_ips = [ip.strip() for ip in devices_edit.text().split(",") if ip.strip()]
             task.username = username_edit.text().strip()
             task.password = password_edit.text().strip()
@@ -1049,7 +1006,7 @@ aaa authentication attempts login 3
                 task.interval = 1
                 
             task.enabled = enable_checkbox.isChecked()
-            task.next_run = next_run_edit.text().strip()
+            task.next_run = next_run
             
             if not task.device_ips:
                 ModernMessageBox.warning(self, "Erreur", "Au moins une IP est requise.")

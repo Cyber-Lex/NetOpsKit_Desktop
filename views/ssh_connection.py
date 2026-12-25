@@ -1,4 +1,3 @@
-import re
 import time
 import paramiko
 from PyQt5.QtWidgets import (
@@ -8,8 +7,8 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QTextCursor
 
-# IOS signale un refus par une ligne commençant par « % »
-CISCO_ERROR = re.compile(r"^% ?(?:Invalid|Incomplete|Ambiguous|Unknown|Error|Bad)", re.MULTILINE)
+from worker.config_injection import ConfigInjector, read_config_file
+
 
 class SSHConnectThread(QThread):
     """Connexion hors du thread de l'interface, qui se figeait jusqu'à 15 s"""
@@ -31,158 +30,29 @@ class SSHConnectThread(QThread):
             client.close()
             self.failed.emit(str(e))
 
-# Classe de thread pour l'injection de configuration SSH
-class SSHConfigInjectionThread(QThread):
-    line_injected = pyqtSignal(str, str)  # type, message
-    injection_complete = pyqtSignal(bool, str)
-    progress_update = pyqtSignal(int, int)
-
+class SSHConfigInjectionThread(ConfigInjector):
     def __init__(self, ssh_client, config):
-        super().__init__()
+        super().__init__(config)
         self.ssh_client = ssh_client
-        self.config = config
-        self.running = True
-        
-        # Paramètres optimisés pour les équipements Cisco
-        self.BATCH_SIZE = 1        # Pour Cisco, une commande à la fois est plus sûr
-        self.COMMAND_DELAY = 0.2   # Délai entre les commandes (200ms)
-        self.BATCH_DELAY = 0.5     # Délai après chaque lot (500ms)
-        self.BUFFER_SIZE = 8192    # Taille du buffer de lecture
-        self.COMMAND_TIMEOUT = 3   # Temps d'attente pour une réponse complète (3s)
-        
-        # Détection des prompts Cisco pour savoir quand la commande est terminée
-        self.CISCO_PROMPTS = ['>', '#', '(config)#', '(config-if)#', '(config-line)#', '(config-router)#']
+        self.shell = None
 
-    def run(self):
-        try:
-            # Créer une session shell interactive
-            shell = self.ssh_client.invoke_shell()
-            shell.settimeout(0.1)  # Non-bloquant mais avec timeout court
-            
-            # Attendre que le prompt apparaisse
-            time.sleep(1)
-            initial_output = ""
-            errors = 0
-            
-            if shell.recv_ready():
-                initial_output = shell.recv(self.BUFFER_SIZE).decode(errors='ignore')
-                self.line_injected.emit("response", f"Prompt initial: {initial_output}")
-                
-            # Pour les équipements Cisco, désactiver le mode paginer
-            shell.send("terminal length 0\n")
-            time.sleep(0.5)
-            
-            # Vider les réponses du 'terminal length'
-            if shell.recv_ready():
-                term_output = shell.recv(self.BUFFER_SIZE).decode(errors='ignore')
-                self.line_injected.emit("response", f"Configuration du terminal: {term_output}")
-            
-            # Filtrer les lignes vides et les commentaires
-            lines = [line for line in self.config.splitlines() 
-                    if line.strip() and not line.strip().startswith('!')]
-            total_lines = len(lines)
-            processed_lines = 0
-            
-            # Première détection du prompt pour adapter le processus
-            current_prompt = self.detect_prompt(initial_output)
-            if current_prompt:
-                self.line_injected.emit("info", f"Prompt Cisco détecté: {current_prompt}")
-            
-            # Traitement des commandes (une par une pour Cisco)
-            for i in range(0, total_lines):
-                if not self.running:
-                    shell.close()
-                    self.injection_complete.emit(False, "Injection interrompue par l'utilisateur")
-                    return
-                
-                # Prendre la commande
-                cmd = lines[i]
-                
-                # Préparation de la commande (avec retour chariot)
-                command = cmd + "\n"
-                shell.send(command)
-                self.line_injected.emit("command", f"{cmd}")
-                processed_lines += 1
-                
-                # Attente et lecture des réponses avec détection du prompt
-                response = self.read_until_prompt(shell)
-                if CISCO_ERROR.search(response):
-                    errors += 1
-                    self.line_injected.emit("error", f"Commande refusée par l'équipement : {cmd}")
-                
-                # Mise à jour de la progression
-                self.progress_update.emit(processed_lines, total_lines)
-                
-                # Pause après chaque commande pour laisser l'équipement traiter
-                QThread.msleep(int(self.COMMAND_DELAY * 1000))
-            
-            # Une dernière lecture des réponses pour vider le buffer
-            QThread.msleep(500)  # Attente un peu plus longue à la fin
-            if shell.recv_ready():
-                final_output = shell.recv(self.BUFFER_SIZE).decode(errors='ignore')
-                if final_output.strip():
-                    self.line_injected.emit("response", f"Sortie finale: {final_output}")
-            
-            shell.close()
-            if errors:
-                self.injection_complete.emit(False, f"Injection terminée, mais {errors} commande(s) refusée(s). Consultez le journal.")
-            else:
-                self.injection_complete.emit(True, "Configuration injectée avec succès.")
-        except Exception as e:
-            self.injection_complete.emit(False, f"Erreur lors de l'injection: {str(e)}")
+    def open(self):
+        self.shell = self.ssh_client.invoke_shell(width=511)  # Une ligne plus large que l'écran reviendrait coupée
+        self.shell.settimeout(30)
 
-    def detect_prompt(self, output):
-        """Détecte le prompt Cisco dans la sortie"""
-        if not output:
-            return None
-            
-        lines = output.strip().split('\n')
-        last_line = lines[-1] if lines else ""
-        
-        for prompt in self.CISCO_PROMPTS:
-            if prompt in last_line:
-                return prompt
-                
-        return None
+    def read(self):
+        if self.shell.recv_ready():
+            return self.shell.recv(65535).decode(errors="ignore")
+        if self.shell.closed or self.shell.eof_received:
+            raise ConnectionError("connexion SSH coupée par l'équipement")
+        return ""
 
-    def read_until_prompt(self, shell):
-        """Lit les données jusqu'à ce qu'un prompt Cisco soit détecté ou timeout"""
-        buffer = ""
-        timeout = time.time() + self.COMMAND_TIMEOUT
-        prompt_detected = False
-        
-        while time.time() < timeout and not prompt_detected:
-            if shell.recv_ready():
-                chunk = shell.recv(self.BUFFER_SIZE).decode(errors='ignore')
-                buffer += chunk
-                
-                # Vérifier si un prompt est présent dans la sortie
-                # (en toute fin : l'écho de la commande contient déjà « # »)
-                prompt_detected = buffer.rstrip().endswith((">", "#"))
-                        
-                # Reset timeout si on reçoit des données
-                if chunk:
-                    timeout = time.time() + 0.5
-            else:
-                # Attente courte avant nouvelle vérification
-                QThread.msleep(50)
-                
-                # Si un prompt a été détecté, on peut sortir plus tôt
-                if prompt_detected:
-                    break
-        
-        if buffer:
-            # Limiter l'affichage des réponses trop longues
-            if len(buffer) > 500:
-                display_buffer = buffer[:500] + "... (tronqué)"
-            else:
-                display_buffer = buffer
-            self.line_injected.emit("response", display_buffer)
-            
-        return buffer
+    def write(self, text):
+        self.shell.sendall(text.encode())
 
-    def stop(self):
-        self.running = False
+    def close(self):
+        if self.shell:
+            self.shell.close()
 
 
 class SSHConnection(QWidget):
@@ -419,19 +289,6 @@ class SSHConnection(QWidget):
                 if reply != QMessageBox.Yes:  # Échap compris
                     return
             
-            # Vérifier si "configure terminal" est présent, sinon l'ajouter au début
-            has_config_terminal = any("configure terminal" in line.lower() for line in lines)
-            
-            # Préparation de la configuration
-            if not has_config_terminal:
-                self.log("Ajout automatique de 'configure terminal' au début de la configuration", "info")
-                config = "configure terminal\n" + config
-                
-            # Vérifier si "end" ou "exit" est présent à la fin, sinon l'ajouter
-            last_lines = [line for line in reversed(lines) if line.strip()]
-            if not last_lines or not any(cmd in last_lines[0].lower() for cmd in ["end", "exit"]):
-                self.log("Ajout automatique de 'end' à la fin de la configuration", "info")
-                config = config + "\nend"
         except Exception as e:
             self.log(f"Erreur lors de l'analyse de la configuration: {str(e)}", "error")
             # On continue quand même, ce n'est qu'une vérification préventive
@@ -495,11 +352,11 @@ class SSHConnection(QWidget):
 
     def on_progress_update(self, current, total):
         # Mettre à jour la barre de progression
-        progress_pct = int((current / total) * 100)
+        previous, progress_pct = self.progress_bar.value(), current * 100 // total
         self.progress_bar.setValue(progress_pct)
         
         # Afficher la progression de manière optimisée (seulement tous les 5%)
-        if progress_pct % 5 < 1 or current == total:  # Afficher tous les ~5% ou à la fin
+        if progress_pct // 5 > previous // 5:  # Afficher tous les ~5% ou à la fin
             self.log(f"Progression: {current}/{total} commandes ({progress_pct}%)", "info")
 
     def stop_injection(self):
@@ -520,8 +377,7 @@ class SSHConnection(QWidget):
         
         if file_name:
             try:
-                with open(file_name, "r", encoding="utf-8") as f:
-                    config = f.read()
+                config = read_config_file(file_name)
                 # Inject the configuration
                 self.inject_configuration(config)  # Le résultat est annoncé par on_injection_complete
             except Exception as e:

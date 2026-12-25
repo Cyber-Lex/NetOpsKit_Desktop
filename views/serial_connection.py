@@ -6,99 +6,23 @@ from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLineEdit, QPushButton,
     QTextEdit, QMessageBox, QComboBox, QLabel, QProgressBar, QGroupBox, QFileDialog
 )
-from PyQt5.QtCore import Qt, QTimer, QThread, pyqtSignal, QEventLoop
+from PyQt5.QtCore import Qt, QTimer, QEventLoop
 from PyQt5.QtGui import QTextCursor
 
-from views.ssh_connection import CISCO_ERROR
+from worker.config_injection import ConfigInjector, read_config_file
 
-# Classe de thread pour l'injection de configuration
-class ConfigInjectionThread(QThread):
-    line_injected = pyqtSignal(str, str)  # type, message
-    injection_complete = pyqtSignal(bool, str)
-    progress_update = pyqtSignal(int, int)
+class ConfigInjectionThread(ConfigInjector):
+    EOL = "\r"  # « \r\n » compterait pour deux validations et ferait revenir deux prompts
 
     def __init__(self, serial_connection, config):
-        super().__init__()
+        super().__init__(config)
         self.serial_connection = serial_connection
-        self.config = config
-        self.running = True
-        self.errors = 0
-        
-        # Paramètres optimisés fixes
-        self.BATCH_SIZE = 5       # Nombre de commandes par lot
-        self.COMMAND_DELAY = 0.05 # Délai minimal entre les commandes (50ms)
-        self.BATCH_DELAY = 0.15   # Délai après chaque lot (150ms)
-        self.BUFFER_SIZE = 4096   # Taille du buffer de lecture
 
-    def run(self):
-        try:
-            # Filtrer les lignes vides
-            lines = [line for line in self.config.splitlines() if line.strip()]
-            total_lines = len(lines)
-            processed_lines = 0
-            
-            # Traitement par lots optimisé
-            for i in range(0, total_lines, self.BATCH_SIZE):
-                if not self.running:
-                    self.injection_complete.emit(False, "Injection interrompue par l'utilisateur")
-                    return
-                
-                # Prendre un lot de commandes
-                batch = lines[i:i + self.BATCH_SIZE]
-                batch_buffer = b""
-                
-                # Préparer le lot en un seul buffer
-                for line in batch:
-                    command = line + "\r\n"
-                    batch_buffer += command.encode()
-                    self.line_injected.emit("command", f"{line}")
-                    processed_lines += 1
-                    
-                    # Pause minimale entre les commandes dans le même lot
-                    QThread.msleep(int(self.COMMAND_DELAY * 1000))
-                
-                # Envoyer le lot d'un coup pour optimiser la communication
-                self.serial_connection.write(batch_buffer)
-                
-                # Mise à jour de la progression
-                self.progress_update.emit(processed_lines, total_lines)
-                
-                # Pause après l'envoi du lot pour permettre au périphérique de traiter
-                QThread.msleep(int(self.BATCH_DELAY * 1000))
-                
-                # Lire les réponses de l'équipement
-                self.read_responses()
-            
-            # Une dernière lecture des réponses pour vider le buffer
-            QThread.msleep(100)  # Attendre un peu plus pour la dernière lecture
-            self.read_responses()
-            
-            if self.errors:
-                self.injection_complete.emit(False, f"Injection terminée, mais {self.errors} commande(s) refusée(s). Consultez le journal.")
-            else:
-                self.injection_complete.emit(True, "Configuration injectée avec succès.")
-        except Exception as e:
-            self.injection_complete.emit(False, f"Erreur lors de l'injection: {str(e)}")
+    def read(self):
+        return self.serial_connection.read(self.serial_connection.in_waiting).decode(errors="ignore")
 
-    def read_responses(self):
-        """Lit efficacement toutes les données disponibles sur le port série"""
-        try:
-            if self.serial_connection.in_waiting:
-                # Lecture optimisée par blocs pour éviter les opérations trop fréquentes
-                response = self.serial_connection.read(min(self.serial_connection.in_waiting, self.BUFFER_SIZE))
-                if response:
-                    decoded_response = response.decode(errors='ignore').strip()
-                    if decoded_response:  # N'envoyer que les réponses non vides
-                        self.errors += len(CISCO_ERROR.findall(decoded_response))
-                        # Limiter l'affichage des réponses trop longues
-                        if len(decoded_response) > 200:
-                            decoded_response = decoded_response[:200] + "... (tronqué)"
-                        self.line_injected.emit("response", decoded_response)
-        except Exception as e:
-            self.line_injected.emit("error", f"Erreur de lecture: {str(e)}")
-
-    def stop(self):
-        self.running = False
+    def write(self, text):
+        self.serial_connection.write(text.encode())
 
 
 class SerialConnection(QWidget):
@@ -517,8 +441,7 @@ class SerialConnection(QWidget):
                 
             # Lire le contenu du fichier
             try:
-                with open(file_path, 'r', encoding='utf-8') as file:
-                    config = file.read()
+                config = read_config_file(file_path)
                 self.log(f"Fichier de configuration chargé: {file_path}", "success")
                 self.status_label.setText(f"Statut : fichier chargé - {os.path.basename(file_path)}")
             except Exception as e:
@@ -534,7 +457,7 @@ class SerialConnection(QWidget):
             return
             
         # Démarrage de l'injection
-        self.log("Démarrage de l'injection de configuration optimisée...", "info")
+        self.log("Démarrage de l'injection de configuration...", "info")
         self.status_label.setText("Statut : injection en cours...")
         
         # Réinitialiser la barre de progression
@@ -582,11 +505,11 @@ class SerialConnection(QWidget):
 
     def on_progress_update(self, current, total):
         # Mettre à jour la barre de progression
-        progress_pct = int((current / total) * 100)
+        previous, progress_pct = self.progress_bar.value(), current * 100 // total
         self.progress_bar.setValue(progress_pct)
         
         # Afficher la progression de manière optimisée (seulement tous les 5%)
-        if progress_pct % 5 < 1 or current == total:  # Afficher tous les ~5% ou à la fin
+        if progress_pct // 5 > previous // 5:  # Afficher tous les ~5% ou à la fin
             self.log(f"Progression: {current}/{total} commandes ({progress_pct}%)", "info")
 
     def stop_injection(self):
