@@ -8,7 +8,7 @@ from PyQt5.QtWidgets import (
 
 from ui.widgets import append_log, button, text_view
 from utils.theme_utils import set_state
-from worker.config_injection import read_config_file
+from services.config_injection import read_config_file
 
 CISCO_WORDS = ("interface", "router", "ip route", "line", "hostname", "enable", "configure terminal", "end", "exit", "vlan")
 

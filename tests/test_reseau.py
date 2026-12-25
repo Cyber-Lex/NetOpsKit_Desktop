@@ -17,12 +17,15 @@ from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QMessageBox
 
+from services import ios_update, maintenance, syslog_server
+from services.tftp_server import TFTPServer
 from ui.dialogs import MessageBox
-from views import generateur, maj, ssh_connection, sys_log
-from views.config_generator_cme import CMEConfigWidget, cisco_mac
+from views import ssh_connection
+from views.cme_config import CMEConfigWidget, cisco_mac
+from views.maintenance import MaintenanceWidget
 from views.supervision import MapUnpickler, SupervisionWidget
-from views.switch import SwitchConfigWidget
-from views.tftp_server import TFTPServer
+from views.switch_config import SwitchConfigWidget
+from views.syslog import LogTable
 
 app = QApplication.instance() or QApplication([])
 
@@ -158,13 +161,13 @@ class MiseAJourTest(unittest.TestCase):
         })
         client = mock.Mock()
         client.invoke_shell.return_value = shell
-        worker = maj.IOSUpdateWorker("10.0.0.1", "u", "p", "p", "ios.bin", "10.0.0.2")
+        worker = ios_update.IOSUpdateWorker("10.0.0.1", "u", "p", "p", "ios.bin", "10.0.0.2")
         if stop_on:
             worker.signals.update_log.connect(lambda text: stop_on in text and setattr(worker, "stopped", True))
         errors, done = [], []
         worker.signals.error.connect(errors.append)
         worker.signals.finished.connect(lambda: done.append(True))
-        with mock.patch.object(maj.paramiko, "SSHClient", return_value=client), mock.patch.object(maj.time, "sleep"):
+        with mock.patch.object(ios_update.paramiko, "SSHClient", return_value=client), mock.patch.object(ios_update.time, "sleep"):
             worker.run()
         return shell.sent, errors, done
 
@@ -195,12 +198,12 @@ class SauvegardeTest(unittest.TestCase):
         shell.recv = lambda size: recv(min(size, 1000))  # Le réseau livre par petits morceaux
         client = mock.Mock()
         client.invoke_shell.return_value = shell
-        worker = generateur.BackupWorker(ip, "u", "p", folder)
+        worker = maintenance.BackupWorker(ip, "u", "p", folder)
         messages = []
         worker.signals.finished.connect(messages.append)
-        with mock.patch.object(generateur.paramiko, "SSHClient", return_value=client), \
-                mock.patch.object(generateur.time, "sleep"), \
-                mock.patch.object(generateur.time, "time", side_effect=iter(range(100000))):
+        with mock.patch.object(maintenance.paramiko, "SSHClient", return_value=client), \
+                mock.patch.object(maintenance.time, "sleep"), \
+                mock.patch.object(maintenance.time, "time", side_effect=iter(range(100000))):
             worker.run()
         files = [os.path.join(d, f) for d, _, names in os.walk(folder) for f in names]
         return messages, files
@@ -235,7 +238,7 @@ class SauvegardeTest(unittest.TestCase):
             self.assertEqual(len(files), 2)
 
     def test_une_seule_serie_a_la_fois(self):
-        widget = generateur.GenerateurConfigWidget()
+        widget = MaintenanceWidget()
         with mock.patch.object(widget.threadpool, "start"), mock.patch.object(QMessageBox, "warning"), \
                 mock.patch.object(QMessageBox, "information") as summary:
             self.assertFalse(widget.backups_running())
@@ -251,10 +254,10 @@ class ReinitialisationTest(unittest.TestCase):
         shell = FakeShell(replies)
         client = mock.Mock()
         client.invoke_shell.return_value = shell
-        worker = generateur.ResetWorker("10.0.0.1", "u", "p", device_type)
+        worker = maintenance.ResetWorker("10.0.0.1", "u", "p", device_type)
         messages = []
         worker.signals.finished.connect(messages.append)
-        with mock.patch.object(generateur.paramiko, "SSHClient", return_value=client), mock.patch.object(generateur.time, "sleep"):
+        with mock.patch.object(maintenance.paramiko, "SSHClient", return_value=client), mock.patch.object(maintenance.time, "sleep"):
             worker.run()
         client.close.assert_called_once()
         return shell.sent, messages[0]
@@ -287,11 +290,11 @@ class ConnexionSSHTest(unittest.TestCase):
 
 class PlanificationTest(unittest.TestCase):
     def test_premiere_execution_respectee(self):
-        manager = generateur.ScheduleManager(print)
+        manager = maintenance.ScheduleManager(print)
         past, future = "2020-01-01 00:00:00", "2999-01-01 00:00:00"
         for name, enabled, date in (("due", True, past), ("future", True, future), ("off", False, past)):
-            manager.add_task(generateur.ScheduledTask(name, "backup", ["10.0.0.1"], "daily", 1, "d", "u", "p", enabled, None, date))
-        with mock.patch.object(generateur, "BackupWorker") as worker:
+            manager.add_task(maintenance.ScheduledTask(name, "backup", ["10.0.0.1"], "daily", 1, "d", "u", "p", enabled, None, date))
+        with mock.patch.object(maintenance, "BackupWorker") as worker:
             manager.run_due_tasks()
             manager.run_due_tasks()  # Déjà faite : pas avant demain
         self.assertEqual(worker.call_count, 1)
@@ -301,20 +304,20 @@ class PlanificationTest(unittest.TestCase):
         vault = {}
         keyring = mock.Mock(set_password=lambda s, u, p: vault.update({u: p}), get_password=lambda s, u: vault.get(u),
                             delete_password=lambda s, u: vault.pop(u))
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(generateur, "keyring", keyring):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(maintenance, "keyring", keyring):
             path = os.path.join(folder, "taches.json")
-            manager = generateur.ScheduleManager(print, path)
+            manager = maintenance.ScheduleManager(print, path)
             for name in ("a", "b"):
-                manager.add_task(generateur.ScheduledTask(name, "backup", ["10.0.0.1"], "daily", 1, "d", "u", "s3cret", True, None, "2999-01-01 00:00:00"))
+                manager.add_task(maintenance.ScheduledTask(name, "backup", ["10.0.0.1"], "daily", 1, "d", "u", "s3cret", True, None, "2999-01-01 00:00:00"))
             with open(path, encoding="utf-8") as f:
                 self.assertNotIn("s3cret", f.read())
             manager.remove_task("b")
             self.assertEqual(vault, {"a": "s3cret"})
-            task, = generateur.ScheduleManager(print, path).get_all_tasks()
+            task, = maintenance.ScheduleManager(print, path).get_all_tasks()
             self.assertEqual((task.password, task.enabled, task.device_ips), ("s3cret", True, ["10.0.0.1"]))
             vault.clear()  # Coffre vidé : ne pas se connecter sans mot de passe
             logs = []
-            task, = generateur.ScheduleManager(logs.append, path).get_all_tasks()
+            task, = maintenance.ScheduleManager(logs.append, path).get_all_tasks()
             self.assertFalse(task.enabled)
             self.assertEqual(len(logs), 1)
 
@@ -323,7 +326,7 @@ class PlanificationTest(unittest.TestCase):
             path = os.path.join(folder, "taches.json")
             with open(path, "w") as f:
                 f.write("{abîmé")
-            manager = generateur.ScheduleManager(lambda message: None, path)
+            manager = maintenance.ScheduleManager(lambda message: None, path)
             manager.save()
             self.assertEqual(manager.get_all_tasks(), [])
             with open(path + ".illisible") as f:
@@ -332,10 +335,10 @@ class PlanificationTest(unittest.TestCase):
 
 class SyslogTest(unittest.TestCase):
     def test_message_multiligne(self):
-        self.assertEqual(sys_log.parse_syslog_message("<189>a\nb"), (23, 5, "a\nb"))
+        self.assertEqual(syslog_server.parse_syslog_message("<189>a\nb"), (23, 5, "a\nb"))
 
     def test_filtre_ne_perd_pas_les_messages(self):
-        table = sys_log.LogTable()
+        table = LogTable()
         for host in ("10.0.0.1", "10.0.0.2", "10.0.0.1"):
             table.add_message("t", f"{host}:514", 23, 6, "m")
         counts = []
@@ -347,7 +350,7 @@ class SyslogTest(unittest.TestCase):
     def test_reception_reelle_et_redemarrage(self):
         with tempfile.TemporaryDirectory() as folder:
             config = mock.Mock(host="127.0.0.1", port=0, save_logs=True, log_directory=folder)
-            server = sys_log.SyslogServer(config)
+            server = syslog_server.SyslogServer(config)
             received = []
             server.signals.new_message.connect(lambda *message: received.append(message[-1]))
             for _ in range(2):

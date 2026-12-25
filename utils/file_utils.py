@@ -10,8 +10,8 @@ def get_resource_path(relative_path):
     return os.path.join(sys._MEIPASS if FROZEN else PROJECT, relative_path)
 
 
-def get_data_path(name):
-    """Chemin d'un fichier de données : dossier « data » à côté de l'exécutable ou du projet"""
-    data_dir = os.path.join(os.path.dirname(sys.executable) if FROZEN else PROJECT, "data")
-    os.makedirs(data_dir, exist_ok=True)
-    return os.path.join(data_dir, name)
+def get_data_path(name, folder="data"):
+    """Chemin d'un fichier écrit par l'application : dossier « data » ou « logs » à côté de l'exécutable ou du projet"""
+    directory = os.path.join(os.path.dirname(sys.executable) if FROZEN else PROJECT, folder)
+    os.makedirs(directory, exist_ok=True)
+    return os.path.join(directory, name)

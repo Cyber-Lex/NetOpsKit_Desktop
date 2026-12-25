@@ -15,10 +15,10 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QLineEdit, QMessageBox
 
-from views.config_generator_cme import CMEConfigWidget
+from services import network_scan
+from services.network_scan import ScanNetworkWorker
+from views.cme_config import CMEConfigWidget
 from views.supervision import ScanResultsDialog, SupervisionWidget
-from worker import supervision_worker
-from worker.supervision_worker import ScanNetworkWorker
 
 app = QApplication.instance() or QApplication([])
 
@@ -65,7 +65,7 @@ class SupervisionTest(unittest.TestCase):
     def scanned_ips(self, text):
         ips = []
         self.patch(self.widget, "show_scan_results", mock.Mock())
-        self.patch(supervision_worker, "ping", lambda ip, timeout: (ips.append(ip), (False, 0))[1])
+        self.patch(network_scan, "ping", lambda ip, timeout: (ips.append(ip), (False, 0))[1])
         self.widget.ip_edit.setText(text)
         self.widget.start_network_discovery()
         wait_until(self.widget.scan_button.isEnabled)
@@ -87,8 +87,8 @@ class SupervisionTest(unittest.TestCase):
             release.wait(5)
             return True, 1
 
-        self.patch(supervision_worker, "ping", slow_ping)
-        self.patch(supervision_worker.socket, "gethostbyaddr", mock.Mock(side_effect=OSError))
+        self.patch(network_scan, "ping", slow_ping)
+        self.patch(network_scan.socket, "gethostbyaddr", mock.Mock(side_effect=OSError))
         show = self.patch(self.widget, "show_scan_results", mock.Mock())
         self.widget.ip_edit.setText("10.0.0.0/30")
         self.widget.start_network_discovery()
@@ -100,8 +100,8 @@ class SupervisionTest(unittest.TestCase):
         show.assert_not_called()
 
     def test_02_signaux_deja_en_file_ignores(self):
-        self.patch(supervision_worker, "ping", lambda ip, timeout: (True, 1))
-        self.patch(supervision_worker.socket, "gethostbyaddr", mock.Mock(side_effect=OSError))
+        self.patch(network_scan, "ping", lambda ip, timeout: (True, 1))
+        self.patch(network_scan.socket, "gethostbyaddr", mock.Mock(side_effect=OSError))
         show = self.patch(self.widget, "show_scan_results", mock.Mock())
         self.widget.ip_edit.setText("10.0.0.0/30")
         self.widget.start_network_discovery()
@@ -174,7 +174,7 @@ class WorkerTest(unittest.TestCase):
 
         worker = ScanNetworkWorker("10.0.0.0/24")
         worker.signals.progress.connect(lambda current, total: seen.append((current, total, len(done))))
-        with mock.patch.object(supervision_worker, "ping", slow_ping):
+        with mock.patch.object(network_scan, "ping", slow_ping):
             worker.run()
         self.assertEqual(seen[-1][:2], (254, 254))
         for current, _, finished in seen:

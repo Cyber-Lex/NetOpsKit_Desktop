@@ -15,10 +15,10 @@ from PyQt5.QtWidgets import (
     QWidget
 )
 
+from services.network_scan import PingWorker, ScanNetworkWorker
 from ui.dialogs import FramelessDialog
 from ui.widgets import add_row, button, field, make_table
 from utils.file_utils import get_data_path, get_resource_path
-from worker.supervision_worker import PingWorker, ScanNetworkWorker
 
 # Type d'équipement -> icône et couleur sur la carte
 TYPES = {
@@ -36,8 +36,7 @@ def setup_logger():
     logger = logging.getLogger("SupervisionApp")
     logger.setLevel(logging.INFO)
     logger.propagate = False  # Sinon chaque ligne sort deux fois dans la console
-    os.makedirs("logs", exist_ok=True)
-    for handler in (logging.StreamHandler(), logging.FileHandler(f"logs/app_{datetime.now():%Y-%m-%d}.log")):
+    for handler in (logging.StreamHandler(), logging.FileHandler(get_data_path(f"app_{datetime.now():%Y-%m-%d}.log", "logs"))):
         handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
         logger.addHandler(handler)
     return logger

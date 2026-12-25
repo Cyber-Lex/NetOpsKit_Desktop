@@ -5,18 +5,18 @@ from ui.titlebar import TitleBar
 from ui.widgets import button
 from utils.file_utils import get_data_path
 from utils.theme_utils import ACCENTS, accent_style, tool_icon
-from views.config_base import BaseConfigWidget
-from views.config_generator_cme import CMEConfigWidget
-from views.generateur import GenerateurConfigWidget
+from views.base_config import BaseConfigWidget
+from views.cme_config import CMEConfigWidget
 from views.home_page import HomePage
-from views.maj import UpdateTab
+from views.ios_update import UpdateTab
+from views.maintenance import MaintenanceWidget
 from views.serial_connection import SerialConnection
 from views.ssh_connection import SSHConnection
-from views.stormshield import StormshieldConfigWidget
+from views.stormshield_config import StormshieldConfigWidget
 from views.supervision import SupervisionWidget
-from views.switch import SwitchConfigWidget
-from views.sys_log import SyslogServerGUI
-from views.tftp_server import TFTPServerWidget
+from views.switch_config import SwitchConfigWidget
+from views.syslog import SyslogServerGUI
+from views.tftp import TFTPServerWidget
 
 
 class MainWindow(QWidget):
@@ -32,7 +32,7 @@ class MainWindow(QWidget):
             "Switch": SwitchConfigWidget(),
             "CME": CMEConfigWidget(),
             "Stormshield": StormshieldConfigWidget(),
-            "Maintenance": GenerateurConfigWidget(get_data_path("scheduled_tasks.json")),
+            "Maintenance": MaintenanceWidget(get_data_path("scheduled_tasks.json")),
             "Mise à jour": UpdateTab(),
             "TFTP": TFTPServerWidget(),
             "Syslog": SyslogServerGUI(),

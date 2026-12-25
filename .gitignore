@@ -1,8 +1,17 @@
+# Python
 .venv/
 __pycache__/
+
+# Compilation
 build/
 dist/
+
+# Fichiers écrits par l'application (IP, noms d'équipements, journaux)
+data/
 logs/
+tftp_root/
 *.netmap
+
+# Poste de travail
 .DS_Store
-data/scheduled_tasks.json*
+.vscode/

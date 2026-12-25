@@ -37,5 +37,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['resources\\logo\\Icon_netopskit.ico'],
+    icon=['resources/logo/Icon_netopskit.ico'],
 )

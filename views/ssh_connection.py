@@ -1,55 +1,7 @@
-import paramiko
-from PyQt5.QtCore import QThread, pyqtSignal
 from PyQt5.QtWidgets import QLabel, QLineEdit, QMessageBox
 
+from services.config_injection import SSHConfigInjectionThread, SSHConnectThread
 from views.device_connection import DeviceConnection
-from worker.config_injection import ConfigInjector
-
-
-class SSHConnectThread(QThread):
-    """Connexion hors du thread de l'interface, qui se figeait jusqu'à 15 s"""
-    connected = pyqtSignal(object)
-    failed = pyqtSignal(str)
-
-    def __init__(self, host, port, username, password):
-        super().__init__()
-        self.args = dict(hostname=host, port=port, username=username, password=password,
-                         timeout=5, banner_timeout=5, auth_timeout=10)
-
-    def run(self):
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        try:
-            client.connect(**self.args)
-            self.connected.emit(client)
-        except Exception as e:
-            client.close()
-            self.failed.emit(str(e))
-
-
-class SSHConfigInjectionThread(ConfigInjector):
-    def __init__(self, ssh_client, config):
-        super().__init__(config)
-        self.ssh_client = ssh_client
-        self.shell = None
-
-    def open(self):
-        self.shell = self.ssh_client.invoke_shell(width=511)  # Une ligne plus large que l'écran reviendrait coupée
-        self.shell.settimeout(30)
-
-    def read(self):
-        if self.shell.recv_ready():
-            return self.shell.recv(65535).decode(errors="ignore")
-        if self.shell.closed or self.shell.eof_received:
-            raise ConnectionError("connexion SSH coupée par l'équipement")
-        return ""
-
-    def write(self, text):
-        self.shell.sendall(text.encode())
-
-    def close(self):
-        if self.shell:
-            self.shell.close()
 
 
 class SSHConnection(DeviceConnection):

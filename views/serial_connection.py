@@ -2,26 +2,12 @@ import serial
 from PyQt5.QtCore import QEventLoop, QTimer
 from PyQt5.QtWidgets import QComboBox, QLabel, QLineEdit, QMessageBox
 
+from services.config_injection import ConfigInjectionThread
 from ui.widgets import button, fill_serial_ports
 from views.device_connection import DeviceConnection
-from worker.config_injection import ConfigInjector
 
 LOGIN_PROMPTS = ("username", "login", "user:", "utilisateur", "password", "mot de passe")
 LOGIN_ERRORS = ("failed", "incorrect", "invalid", "error", "échec", "erreur")
-
-
-class ConfigInjectionThread(ConfigInjector):
-    EOL = "\r"  # « \r\n » compterait pour deux validations et ferait revenir deux prompts
-
-    def __init__(self, serial_connection, config):
-        super().__init__(config)
-        self.serial_connection = serial_connection
-
-    def read(self):
-        return self.serial_connection.read(self.serial_connection.in_waiting).decode(errors="ignore")
-
-    def write(self, text):
-        self.serial_connection.write(text.encode())
 
 
 class SerialConnection(DeviceConnection):

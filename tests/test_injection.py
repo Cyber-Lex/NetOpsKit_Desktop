@@ -12,10 +12,10 @@ sys.path[:0] = [ROOT, os.path.join(ROOT, "tests")]
 from PyQt5.QtWidgets import QApplication
 
 from faux_routeur import FauxRouteur, longue_config
-from views.config_base import BaseConfigWidget
-from views.serial_connection import ConfigInjectionThread
-from views.ssh_connection import SSHConfigInjectionThread
-from worker.config_injection import ConfigInjector, read_config_file, split_config
+from services.config_injection import (
+    ConfigInjectionThread, ConfigInjector, SSHConfigInjectionThread, read_config_file, split_config
+)
+from views.base_config import BaseConfigWidget
 
 app = QApplication.instance() or QApplication([])
 
@@ -143,7 +143,7 @@ class InjectionTest(unittest.TestCase):
         for name in ("hostname", "enable_secret", "username", "user_secret", "rsa_label"):
             getattr(widget, name + "_line").setText("X1")
         widget.disable_http.setChecked(True)
-        with mock.patch("views.config_base.QMessageBox"):
+        with mock.patch("views.base_config.QMessageBox"):
             widget.generate_config()
         config = widget.result_text.toPlainText()
         self.assertIn("modulus 2048", config)
