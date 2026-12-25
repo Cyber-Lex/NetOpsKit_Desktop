@@ -114,7 +114,6 @@ NetOpsKit_Desktop/
 ├── ui/                 Fenêtre principale, boîtes de dialogue, widgets communs
 ├── utils/              Chemins et thème
 ├── resources/          Logo, icônes, feuille de style
-├── tests/              Tests, avec de faux équipements
 └── compileur.py        Compilation Windows
 ```
 
@@ -133,12 +132,6 @@ L'application crée `data/` (carte, tâches planifiées) et `logs/` à côté d'
 
 ## Développement
 
-Lancer les tests, sans équipement réel ni écran :
-
-```bash
-QT_QPA_PLATFORM=offscreen python -m unittest discover tests
-```
-
 Compiler l'exécutable, sous Windows :
 
 ```powershell
@@ -149,7 +142,9 @@ python compileur.py   # Produit dist/NetOpsKit.exe
 
 ## Avertissement
 
-La réinitialisation efface la configuration de l'équipement, et la mise à jour IOS le redémarre. N'utilisez NetOpsKit que sur des équipements que vous êtes autorisé à administrer, et testez d'abord hors production. L'auteur n'est pas responsable des dommages liés à son usage.
+La réinitialisation efface la configuration de l'équipement, et la mise à jour IOS le redémarre. N'utilisez NetOpsKit que sur des équipements que vous êtes autorisé à administrer, et essayez d'abord hors production. L'auteur n'est pas responsable des dommages liés à son usage.
+
+Cisco et Stormshield sont des marques de leurs propriétaires. Ce projet ne leur est pas affilié.
 
 ---
 
@@ -161,11 +156,3 @@ La réinitialisation efface la configuration de l'équipement, et la mise à jou
 - tout usage commercial ou professionnel demande une licence payante.
 
 Contact : [project-github@proton.me](mailto:project-github@proton.me)
-
----
-
-## Remerciements
-
-[PyQt5](https://www.riverbankcomputing.com/software/pyqt/) · [Paramiko](https://www.paramiko.org/) · [Jinja](https://jinja.palletsprojects.com/) · [pySerial](https://github.com/pyserial/pyserial) · [keyring](https://github.com/jaraco/keyring) · [Feather Icons](https://feathericons.com/) (icônes « CME » et « Maintenance », licence MIT)
-
-Cisco et Stormshield sont des marques de leurs propriétaires. Ce projet ne leur est pas affilié.
